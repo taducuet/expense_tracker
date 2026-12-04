@@ -699,7 +699,7 @@ async function triggerReminderNotification(isTest = false) {
   if ('Notification' in window && Notification.permission === 'granted') {
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg?.showNotification) {
-      await reg.showNotification(title, { body, icon: '/icons/icon-192.svg', data: { url: '/review' } });
+      await reg.showNotification(title, { body, icon: '/icons/icon-192.png', data: { url: '/review' } });
     } else {
       new Notification(title, { body });
     }
@@ -1253,6 +1253,8 @@ window.addEventListener('popstate', () => {
   startSyncLifecycle();
   startDailyReminderLoop();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch((error) => {
+      console.warn('Service worker registration failed:', error);
+    });
   }
 })();

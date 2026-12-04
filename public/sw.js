@@ -1,44 +1,76 @@
-const CACHE_NAME = 'iet-pwa-cache-v4';
-const APP_SHELL = [
-  '/',
-  '/index.html',
+const CACHE_PREFIX = 'iet-pwa-cache-';
+const CACHE_NAME = `${CACHE_PREFIX}v5`;
+const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
+const APP_ASSETS = new Set([
   '/styles/tokens.css',
   '/styles/app.css',
   '/manifest.webmanifest',
-  '/icons/icon-192.svg',
-  '/icons/icon-512.svg',
-];
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
+  '/src/main.js',
+  '/src/lib/classifier/auto-classify.js',
+  '/src/lib/db/idb-store.js',
+  '/src/lib/db/seed.js',
+  '/src/lib/db/sync-engine.js',
+  '/src/lib/format/vnd.js',
+  '/src/lib/i18n/dictionaries.js',
+  '/src/lib/ledger/balances.js',
+  '/src/lib/parsers/bank-notifications.js',
+  '/src/lib/parsers/smart-text.js',
+  '/src/lib/parsers/transfer-matcher.js',
+  '/src/ui/analytics-view.js',
+  '/src/ui/charts.js',
+  '/src/ui/dom.js',
+  '/src/ui/icons.js',
+  '/src/ui/overview-view.js',
+  '/src/ui/quick-add-sheet.js',
+  '/src/ui/review-view.js',
+  '/src/ui/settings-view.js',
+  '/src/ui/wallets-plan-view.js',
+]);
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => {})
-  );
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(['/', ...APP_ASSETS].map((path) => new Request(path, { cache: 'reload' })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const oldKeys = keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+    await Promise.all(oldKeys.map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return;
-  if (event.request.method !== 'GET') return;
+async function networkFirst(request, cacheKey, refreshCache) {
+  const response = await fetch(request).catch(() => Response.error());
+  if (response.type === 'error' || response.status >= 500) {
+    const cached = await caches.match(cacheKey, { cacheName: CACHE_NAME }).catch(() => undefined);
+    return cached || response;
+  }
+  if (refreshCache && response.ok && !response.redirected && response.status !== 206) {
+    const copy = response.clone();
+    await caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy)).catch(() => {});
+  }
+  return response;
+}
 
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
-        return res;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html')))
-  );
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('Range')) return;
+
+  if (request.mode === 'navigate' && APP_ROUTES.has(url.pathname)) {
+    event.respondWith(networkFirst(request, '/', url.pathname === '/' && !url.search));
+  } else if (!url.search && APP_ASSETS.has(url.pathname)) {
+    event.respondWith(networkFirst(request, url.pathname, true));
+  }
 });
 
 self.addEventListener('push', (event) => {
@@ -55,8 +87,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/icons/icon-192.svg',
-      badge: '/icons/icon-192.svg',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
       data: { url: payload.url || '/review' },
     })
   );
@@ -64,16 +96,18 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification?.data?.url || '/review';
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ('focus' in client) {
-          client.navigate(targetUrl);
-          return client.focus();
-        }
-      }
-      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
-    })
-  );
+  let targetUrl = new URL('/review', self.location.origin);
+  try {
+    const url = new URL(event.notification.data?.url || '/review', self.location.origin);
+    if (url.origin === self.location.origin) targetUrl = url;
+  } catch (_) {}
+
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const matchingClient = clients.find((client) => client.url === targetUrl.href);
+    if (matchingClient) return matchingClient.focus();
+
+    const client = await clients[0]?.navigate(targetUrl.href).catch(() => null);
+    return client ? client.focus() : self.clients.openWindow(targetUrl.href);
+  })());
 });
