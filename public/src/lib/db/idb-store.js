@@ -1,0 +1,671 @@
+/**
+ * Local-First IndexedDB persistence store + offline mutation queue.
+ * Strictly isolates `notification_records` from approved `transactions`.
+ */
+
+import {
+  DEFAULT_BUDGETS,
+  DEFAULT_CATEGORIES,
+  DEFAULT_CATEGORY_RULES,
+  DEFAULT_RECURRING_RULES,
+  DEFAULT_SETTINGS,
+  DEFAULT_WALLETS,
+} from './seed.js';
+import { parseBankNotification } from '../parsers/bank-notifications.js';
+import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
+import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
+
+const STORE_NAMES = [
+  'wallets',
+  'categories',
+  'category_rules',
+  'notification_records',
+  'transactions',
+  'budgets',
+  'recurring_rules',
+  'settings',
+  'sync_outbox',
+];
+
+export function generateId(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function computeDedupeHash(str) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `h_${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+}
+
+function openIdb(dbName) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const name of STORE_NAMES) {
+        if (!db.objectStoreNames.contains(name)) {
+          db.createObjectStore(name, { keyPath: 'id' });
+        }
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function txRequest(db, storeName, mode, fn) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, mode);
+    const store = tx.objectStore(storeName);
+    const req = fn(store);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export class LocalLedgerStore {
+  constructor(dbName = 'iet_pwa_db_v1') {
+    this.dbName = dbName;
+    this.db = null;
+    this.listeners = new Set();
+    this.initPromise = null;
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  notify(event = { type: 'change' }) {
+    for (const fn of this.listeners) {
+      try {
+        fn(event);
+      } catch (_) {
+        // ignore listener errors
+      }
+    }
+  }
+
+  async init() {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = (async () => {
+      this.db = await openIdb(this.dbName);
+      await this.seedIfEmpty();
+      return this;
+    })();
+    return this.initPromise;
+  }
+
+  async getAll(storeName) {
+    await this.init();
+    return txRequest(this.db, storeName, 'readonly', (s) => s.getAll());
+  }
+
+  async getById(storeName, id) {
+    await this.init();
+    return txRequest(this.db, storeName, 'readonly', (s) => s.get(id));
+  }
+
+  async _putDirect(storeName, record, queueSync = true) {
+    const withTs = { ...record, updatedAt: record.updatedAt || new Date().toISOString() };
+    await txRequest(this.db, storeName, 'readwrite', (s) => s.put(withTs));
+    if (queueSync && storeName !== 'sync_outbox') {
+      await txRequest(this.db, 'sync_outbox', 'readwrite', (s) =>
+        s.put({
+          id: `${storeName}:${withTs.id}`,
+          table: storeName,
+          recordId: withTs.id,
+          op: 'upsert',
+          payload: withTs,
+          createdAt: new Date().toISOString(),
+        })
+      );
+    }
+    return withTs;
+  }
+
+  async put(storeName, record, queueSync = true) {
+    await this.init();
+    return this._putDirect(storeName, record, queueSync);
+  }
+
+  async remove(storeName, id, queueSync = true) {
+    await this.init();
+    await txRequest(this.db, storeName, 'readwrite', (s) => s.delete(id));
+    if (queueSync && storeName !== 'sync_outbox') {
+      await txRequest(this.db, 'sync_outbox', 'readwrite', (s) =>
+        s.put({
+          id: `${storeName}:${id}`,
+          table: storeName,
+          recordId: id,
+          op: 'delete',
+          payload: { id },
+          createdAt: new Date().toISOString(),
+        })
+      );
+    }
+  }
+
+  async seedIfEmpty() {
+    const [existingWallets, existingCats, existingRules, existingSettings, existingBudgets, existingRec] =
+      await Promise.all([
+        txRequest(this.db, 'wallets', 'readonly', (s) => s.getAll()),
+        txRequest(this.db, 'categories', 'readonly', (s) => s.getAll()),
+        txRequest(this.db, 'category_rules', 'readonly', (s) => s.getAll()),
+        txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings')),
+        txRequest(this.db, 'budgets', 'readonly', (s) => s.getAll()),
+        txRequest(this.db, 'recurring_rules', 'readonly', (s) => s.getAll()),
+      ]);
+
+    const storesToSeed = [];
+    if (existingWallets.length === 0) storesToSeed.push(['wallets', DEFAULT_WALLETS]);
+    if (existingCats.length === 0) storesToSeed.push(['categories', DEFAULT_CATEGORIES]);
+    if (existingRules.length === 0) storesToSeed.push(['category_rules', DEFAULT_CATEGORY_RULES]);
+    if (!existingSettings) storesToSeed.push(['settings', [DEFAULT_SETTINGS]]);
+    if (existingBudgets.length === 0) storesToSeed.push(['budgets', DEFAULT_BUDGETS]);
+    if (existingRec.length === 0) storesToSeed.push(['recurring_rules', DEFAULT_RECURRING_RULES]);
+
+    if (storesToSeed.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(
+        storesToSeed.map(([name]) => name),
+        'readwrite'
+      );
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      for (const [storeName, records] of storesToSeed) {
+        const store = tx.objectStore(storeName);
+        for (const rec of records) {
+          store.put({ ...rec, updatedAt: rec.updatedAt || nowIso });
+        }
+      }
+    });
+  }
+
+  async getSnapshot() {
+    await this.init();
+    const [wallets, categories, rules, notificationRecords, transactions, budgets, recurringRules, settingsArr, outbox] =
+      await Promise.all([
+        this.getAll('wallets'),
+        this.getAll('categories'),
+        this.getAll('category_rules'),
+        this.getAll('notification_records'),
+        this.getAll('transactions'),
+        this.getAll('budgets'),
+        this.getAll('recurring_rules'),
+        this.getAll('settings'),
+        this.getAll('sync_outbox'),
+      ]);
+
+    return {
+      wallets: wallets.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)),
+      categories: categories.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)),
+      rules,
+      notificationRecords: notificationRecords.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+      transactions: transactions.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+      budgets,
+      recurringRules,
+      settings: settingsArr.find((s) => s.id === 'user_settings') || DEFAULT_SETTINGS,
+      pendingSyncCount: outbox.length,
+    };
+  }
+
+  async updateSettings(patch) {
+    const current = (await this.getById('settings', 'user_settings')) || DEFAULT_SETTINGS;
+    const next = { ...current, ...patch, id: 'user_settings', updatedAt: new Date().toISOString() };
+    await this.put('settings', next, true);
+    this.notify({ type: 'settings', settings: next });
+    return next;
+  }
+
+  async updateWalletOpeningBalance(walletId, openingBalance) {
+    const w = await this.getById('wallets', walletId);
+    if (!w) return null;
+    const next = await this.put('wallets', { ...w, openingBalance: Math.round(Number(openingBalance) || 0) });
+    this.notify({ type: 'wallets' });
+    return next;
+  }
+
+  async addWallet({ name, type = 'bank', color = '#0EA5E9', openingBalance = 0, accountMask = '' }) {
+    const wallets = await this.getAll('wallets');
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const wallet = {
+      id: generateId('wallet'),
+      slug,
+      name: name.trim(),
+      type,
+      accountMask,
+      color,
+      openingBalance: Math.round(Number(openingBalance) || 0),
+      latestBankBalance: null,
+      latestBankBalanceAt: null,
+      sortOrder: wallets.length + 1,
+      isArchived: false,
+    };
+    await this.put('wallets', wallet);
+    this.notify({ type: 'wallets' });
+    return wallet;
+  }
+
+  /**
+   * Capture a bank/e-wallet notification into `notification_records` ONLY.
+   * NEVER creates an entry in `transactions`.
+   */
+  async ingestRawNotification({ app = '', title = '', body = '', serverId = null }) {
+    const rawBody = String(body || '').trim();
+    if (!rawBody) return { status: 'empty' };
+
+    const parsed = parseBankNotification({ app, title, body: rawBody });
+    if (!parsed || !parsed.amount) {
+      return { status: 'unparsed', rawBody };
+    }
+
+    const dedupeHash = computeDedupeHash(`${parsed.provider}|${parsed.amount}|${parsed.occurredAt}|${rawBody}`);
+    const existingRecords = await this.getAll('notification_records');
+    const duplicate = existingRecords.find((r) => r.dedupeHash === dedupeHash || (serverId && r.serverId === serverId));
+    if (duplicate) {
+      return { status: 'duplicate', record: duplicate };
+    }
+
+    const [rules, categories] = await Promise.all([
+      this.getAll('category_rules'),
+      this.getAll('categories'),
+    ]);
+
+    const txType = parsed.direction === 'in' ? 'income' : 'expense';
+    const cls = classifyTransactionInstant(parsed.cleanNote || parsed.rawNote, txType, rules, categories);
+    const singleTransfer = detectSingleSidedTransfer({ ...parsed, rawBody });
+
+    const newRecord = {
+      id: generateId('nrec'),
+      serverId,
+      provider: parsed.provider,
+      sourceApp: app || parsed.provider,
+      rawTitle: title,
+      rawBody,
+      dedupeHash,
+      walletId: parsed.walletId,
+      accountMask: parsed.accountMask || '',
+      direction: parsed.direction,
+      amount: parsed.amount,
+      balanceAfter: parsed.balanceAfter,
+      occurredAt: parsed.occurredAt,
+      rawNote: parsed.rawNote,
+      cleanNote: parsed.cleanNote,
+      suggestedCategoryId: cls.categoryId,
+      isSuggestedTransfer: singleTransfer.isSuggestedTransfer,
+      suggestedTargetWalletId: singleTransfer.suggestedTargetWalletId,
+      pairedRecordId: null,
+      parserUsed: parsed.parserUsed,
+      status: 'pending',
+      approvedTransactionId: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    // Check for two-sided self-transfer pairing (+-5 min, same amount, opposite direction, different wallet)
+    const pair = findPairedTransferRecord(newRecord, existingRecords);
+    if (pair) {
+      newRecord.pairedRecordId = pair.id;
+      newRecord.isSuggestedTransfer = true;
+      newRecord.suggestedTargetWalletId = pair.walletId;
+
+      const updatedPair = {
+        ...pair,
+        pairedRecordId: newRecord.id,
+        isSuggestedTransfer: true,
+        suggestedTargetWalletId: newRecord.walletId,
+      };
+      await this.put('notification_records', updatedPair);
+    }
+
+    await this.put('notification_records', newRecord);
+
+    // Update wallet's latestBankBalance (Số dư) and account mask from real parsed alerts
+    if (parsed.balanceAfter !== null && parsed.balanceAfter !== undefined) {
+      const wallet = await this.getById('wallets', parsed.walletId);
+      if (wallet) {
+        const shouldUpdateBal =
+          !wallet.latestBankBalanceAt || newRecord.occurredAt >= wallet.latestBankBalanceAt;
+        const nextMask = wallet.accountMask || parsed.accountMask || '';
+        if (shouldUpdateBal || nextMask !== wallet.accountMask) {
+          await this.put('wallets', {
+            ...wallet,
+            accountMask: nextMask,
+            ...(shouldUpdateBal
+              ? {
+                  latestBankBalance: parsed.balanceAfter,
+                  latestBankBalanceAt: newRecord.occurredAt,
+                }
+              : {}),
+          });
+        }
+      }
+    }
+
+    this.notify({ type: 'notification_ingested', record: newRecord });
+    return { status: 'created', record: newRecord, paired: Boolean(pair) };
+  }
+
+  /**
+   * Explicitly approve a notification record -> creates an official ledger transaction.
+   */
+  async approveNotificationRecord(recordId, overrides = {}) {
+    const record = await this.getById('notification_records', recordId);
+    if (!record || record.status === 'approved') return null;
+
+    const asTransfer = overrides.asTransfer !== undefined ? overrides.asTransfer : record.isSuggestedTransfer;
+    let tx;
+
+    if (asTransfer) {
+      const targetWalletId = overrides.toWalletId || record.suggestedTargetWalletId;
+      if (!targetWalletId || targetWalletId === record.walletId) {
+        throw new Error('Target wallet required for transfer');
+      }
+      const fromWalletId = record.direction === 'out' ? record.walletId : targetWalletId;
+      const toWalletId = record.direction === 'out' ? targetWalletId : record.walletId;
+
+      tx = {
+        id: generateId('tx'),
+        type: 'transfer',
+        amount: Math.round(Number(overrides.amount || record.amount)),
+        walletId: fromWalletId,
+        toWalletId,
+        categoryId: null,
+        note: overrides.note !== undefined ? overrides.note : record.cleanNote,
+        occurredAt: overrides.occurredAt || record.occurredAt,
+        source: 'notification_approved',
+        classificationState: 'none',
+        notificationRecordId: record.id,
+        createdAt: new Date().toISOString(),
+      };
+    } else {
+      const txType = overrides.type || (record.direction === 'in' ? 'income' : 'expense');
+      const categoryId = overrides.categoryId || record.suggestedCategoryId;
+      const note = overrides.note !== undefined ? overrides.note : record.cleanNote;
+
+      tx = {
+        id: generateId('tx'),
+        type: txType,
+        amount: Math.round(Number(overrides.amount || record.amount)),
+        walletId: overrides.walletId || record.walletId,
+        toWalletId: null,
+        categoryId,
+        note,
+        occurredAt: overrides.occurredAt || record.occurredAt,
+        source: 'notification_approved',
+        classificationState:
+          overrides.categoryId && overrides.categoryId !== record.suggestedCategoryId
+            ? 'user_confirmed'
+            : 'auto_local',
+        notificationRecordId: record.id,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (overrides.categoryId && overrides.categoryId !== record.suggestedCategoryId) {
+        await this.upsertLearnedRule(note, overrides.categoryId, txType);
+      }
+    }
+
+    await this.put('transactions', tx);
+    await this.put('notification_records', {
+      ...record,
+      status: 'approved',
+      approvedTransactionId: tx.id,
+    });
+
+    // If paired two-sided transfer, mark the counterpart record approved too so we don't double-count
+    if (asTransfer && record.pairedRecordId) {
+      const paired = await this.getById('notification_records', record.pairedRecordId);
+      if (paired && paired.status === 'pending') {
+        await this.put('notification_records', {
+          ...paired,
+          status: 'approved',
+          approvedTransactionId: tx.id,
+        });
+      }
+    }
+
+    this.notify({ type: 'approved', transaction: tx });
+    return tx;
+  }
+
+  async approveAllPending() {
+    const records = (await this.getAll('notification_records'))
+      .filter((r) => r.status === 'pending')
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+
+    const created = [];
+    for (const r of records) {
+      // Re-fetch to skip any already marked approved by a paired transfer
+      const fresh = await this.getById('notification_records', r.id);
+      if (fresh && fresh.status === 'pending') {
+        const tx = await this.approveNotificationRecord(fresh.id);
+        if (tx) created.push(tx);
+      }
+    }
+    return created;
+  }
+
+  async ignoreNotificationRecord(recordId) {
+    const record = await this.getById('notification_records', recordId);
+    if (!record) return null;
+    const next = await this.put('notification_records', { ...record, status: 'ignored' });
+    this.notify({ type: 'ignored', record: next });
+    return next;
+  }
+
+  async upsertLearnedRule(note, categoryId, type) {
+    if (!note || !categoryId || type === 'transfer') return null;
+    const candidate = buildLearnedRule(note, categoryId, type);
+    if (!candidate) return null;
+
+    const existingRules = await this.getAll('category_rules');
+    const match = existingRules.find(
+      (r) => r.keywordNormalized === candidate.keywordNormalized && r.type === type
+    );
+    const saved = await this.put('category_rules', {
+      ...candidate,
+      id: match ? match.id : candidate.id,
+      hitCount: match ? (match.hitCount || 1) + 1 : 1,
+    });
+    return saved;
+  }
+
+  /**
+   * Instant non-blocking manual/smart-text entry + auto-classification.
+   */
+  async addManualTransaction({
+    type = 'expense',
+    amount,
+    walletId = 'wallet_cash',
+    toWalletId = null,
+    categoryId = null,
+    note = '',
+    occurredAt = null,
+    source = 'manual',
+  }) {
+    const cleanAmt = Math.round(Number(amount) || 0);
+    if (cleanAmt <= 0) throw new Error('Amount must be > 0');
+
+    const [rules, categories] = await Promise.all([
+      this.getAll('category_rules'),
+      this.getAll('categories'),
+    ]);
+
+    let finalCategoryId = categoryId;
+    let classificationState = categoryId ? 'user_confirmed' : 'auto_local';
+    let confidence = 'high';
+
+    if (type !== 'transfer' && !finalCategoryId) {
+      const cls = classifyTransactionInstant(note, type, rules, categories);
+      finalCategoryId = cls.categoryId;
+      confidence = cls.confidence;
+    }
+
+    const tx = {
+      id: generateId('tx'),
+      type,
+      amount: cleanAmt,
+      walletId,
+      toWalletId: type === 'transfer' ? toWalletId : null,
+      categoryId: type === 'transfer' ? null : finalCategoryId,
+      note: String(note || '').trim(),
+      occurredAt: occurredAt || new Date().toISOString(),
+      source,
+      classificationState: type === 'transfer' ? 'none' : classificationState,
+      notificationRecordId: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    await this.put('transactions', tx);
+    this.notify({ type: 'transaction_added', transaction: tx });
+
+    // Optional silent background Gemini classification refinement when confidence is low
+    if (confidence === 'low' && type !== 'transfer' && tx.note && typeof fetch !== 'undefined' && navigator.onLine) {
+      this.refineWithAiBackground(tx, categories).catch(() => {});
+    }
+
+    return tx;
+  }
+
+  async refineWithAiBackground(tx, categories) {
+    try {
+      const res = await fetch('/api/ai/classify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          note: tx.note,
+          type: tx.type,
+          categories: categories
+            .filter((c) => c.type === tx.type)
+            .map((c) => ({ id: c.id, nameVi: c.nameVi, nameEn: c.nameEn })),
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.usedAi && data?.categoryId && data.categoryId !== tx.categoryId) {
+        const latest = await this.getById('transactions', tx.id);
+        if (latest && latest.classificationState === 'auto_local') {
+          await this.put('transactions', {
+            ...latest,
+            categoryId: data.categoryId,
+            classificationState: 'ai_refined',
+          });
+          this.notify({ type: 'ai_refined', txId: tx.id });
+        }
+      }
+    } catch (_) {
+      // silent background failure
+    }
+  }
+
+  async updateTransactionCategory(txId, newCategoryId) {
+    const tx = await this.getById('transactions', txId);
+    if (!tx || tx.type === 'transfer') return null;
+
+    const updated = await this.put('transactions', {
+      ...tx,
+      categoryId: newCategoryId,
+      classificationState: 'user_confirmed',
+    });
+
+    const learnedRule = await this.upsertLearnedRule(tx.note, newCategoryId, tx.type);
+    this.notify({ type: 'transaction_updated', transaction: updated, learnedRule });
+    return { transaction: updated, learnedRule };
+  }
+
+  async deleteTransaction(txId) {
+    await this.remove('transactions', txId);
+    this.notify({ type: 'transaction_deleted', txId });
+  }
+
+  async saveBudget({ id = null, monthKey = 'default', categoryId = null, limitAmount }) {
+    const budgets = await this.getAll('budgets');
+    const existing = budgets.find((b) => b.monthKey === monthKey && b.categoryId === categoryId);
+    const budget = {
+      id: id || existing?.id || generateId('budget'),
+      monthKey,
+      categoryId,
+      limitAmount: Math.round(Number(limitAmount) || 0),
+    };
+    await this.put('budgets', budget);
+    this.notify({ type: 'budgets' });
+    return budget;
+  }
+
+  async saveRecurringRule(rule) {
+    const next = {
+      id: rule.id || generateId('rec'),
+      title: rule.title,
+      type: rule.type || 'expense',
+      amount: Math.round(Number(rule.amount) || 0),
+      walletId: rule.walletId || 'wallet_bidv',
+      categoryId: rule.categoryId || 'cat_bills',
+      dayOfMonth: Number(rule.dayOfMonth) || 1,
+      autoPost: Boolean(rule.autoPost),
+      lastPostedMonth: rule.lastPostedMonth || null,
+      isActive: rule.isActive !== false,
+    };
+    await this.put('recurring_rules', next);
+    this.notify({ type: 'recurring' });
+    return next;
+  }
+
+  async postRecurringForMonth(ruleId, monthKey) {
+    const rule = await this.getById('recurring_rules', ruleId);
+    if (!rule) return null;
+    const day = String(Math.min(Math.max(rule.dayOfMonth || 1, 1), 28)).padStart(2, '0');
+    const occurredAt = `${monthKey}-${day}T09:00:00+07:00`;
+    const tx = await this.addManualTransaction({
+      type: rule.type,
+      amount: rule.amount,
+      walletId: rule.walletId,
+      categoryId: rule.categoryId,
+      note: rule.title,
+      occurredAt,
+      source: 'recurring',
+    });
+    await this.put('recurring_rules', { ...rule, lastPostedMonth: monthKey });
+    this.notify({ type: 'recurring_posted', transaction: tx });
+    return tx;
+  }
+
+  async addCategory({ type, nameVi, nameEn, icon = 'tag', color = '#64748B' }) {
+    const categories = await this.getAll('categories');
+    const cat = {
+      id: generateId('cat'),
+      type,
+      nameVi: nameVi.trim(),
+      nameEn: (nameEn || nameVi).trim(),
+      icon,
+      color,
+      sortOrder: categories.length + 1,
+      isSystem: false,
+    };
+    await this.put('categories', cat);
+    this.notify({ type: 'categories' });
+    return cat;
+  }
+
+  async clearOutboxItems(ids) {
+    for (const id of ids) {
+      await this.remove('sync_outbox', id, false);
+    }
+    this.notify({ type: 'sync' });
+  }
+}
+
+export const ledgerStore = new LocalLedgerStore();

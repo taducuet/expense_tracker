@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
+  "crons": [
+    {
+      "path": "/api/cron/daily-reminder",
+      "schedule": "0 14 * * *"
+    }
+  ],
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/$1" },
+    { "source": "/((?!api/|tests/|styles/|src/|icons/|sw\\.js|manifest\\.webmanifest).*)", "destination": "/index.html" }
+  ]
+}

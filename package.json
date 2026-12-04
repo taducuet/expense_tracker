@@ -1,0 +1,13 @@
+{
+  "name": "income-and-expense-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-First + Cloud-Synced Bilingual VND Income & Expense Tracker PWA for Samsung S23+ and Desktop",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-server.ps1"
+  }
+}

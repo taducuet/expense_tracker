@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Income & Expense Tracker — Automated Test Suite</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #080B11; color: #F8FAFC; padding: 24px; max-width: 900px; margin: 0 auto; }
+    .summary { padding: 14px 18px; border-radius: 12px; font-weight: 700; margin-bottom: 18px; }
+    .summary.pass { background: rgba(16,185,129,0.16); color: #34D399; border: 1px solid #10B981; }
+    .summary.fail { background: rgba(244,63,94,0.16); color: #FB7185; border: 1px solid #F43F5E; }
+    .case { padding: 8px 12px; border-radius: 8px; margin-bottom: 6px; font-size: 13px; background: #101622; border: 1px solid #1D283E; }
+    .case.pass { border-left: 4px solid #10B981; }
+    .case.fail { border-left: 4px solid #F43F5E; color: #FB7185; }
+  </style>
+</head>
+<body>
+  <h1>Automated Test Suite</h1>
+  <div id="summary" class="summary">Running tests...</div>
+  <div id="results"></div>
+  <script type="module" src="/tests/suite.test.js"></script>
+</body>
+</html>

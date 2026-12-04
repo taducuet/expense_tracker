@@ -1,0 +1,248 @@
+import { formatVnd, parseVndShorthand, evaluateCalcExpression } from '../src/lib/format/vnd.js';
+import { parseBankNotification } from '../src/lib/parsers/bank-notifications.js';
+import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/parsers/transfer-matcher.js';
+import { parseSmartText } from '../src/lib/parsers/smart-text.js';
+import { classifyTransactionInstant, buildLearnedRule } from '../src/lib/classifier/auto-classify.js';
+import {
+  computeWalletSummaries,
+  computeCashflowSummary,
+  computeBudgetProgress,
+  computeMonthOverMonth,
+} from '../src/lib/ledger/balances.js';
+import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../src/lib/db/seed.js';
+import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
+
+const results = [];
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'Assertion failed');
+}
+
+function assertEqual(actual, expected, msg) {
+  if (actual !== expected) {
+    throw new Error(`${msg || 'Mismatch'}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+  } catch (err) {
+    results.push({ name, ok: false, error: err?.message || String(err) });
+  }
+}
+
+// 1. VND formatting & shorthands
+await test('VND format & shorthands (35k, 1tr5, 1m5, 500n, arithmetic)', () => {
+  assertEqual(formatVnd(600000, 'vi'), '600.000 ₫');
+  assertEqual(formatVnd(600000, 'en'), '600,000 ₫');
+  assertEqual(parseVndShorthand('35k'), 35000);
+  assertEqual(parseVndShorthand('1tr5'), 1500000);
+  assertEqual(parseVndShorthand('1m250'), 1250000);
+  assertEqual(parseVndShorthand('500n'), 500000);
+  assertEqual(evaluateCalcExpression('35000+15000'), 50000);
+  assertEqual(evaluateCalcExpression('100000-25000×2'), 50000);
+});
+
+// 2. Exact BIDV message parser
+await test('BIDV exact notification parsing & single-sided MoMo transfer hint', () => {
+  const bidvSample =
+    'TK 215xxx3578 tai BIDV -600,000VND vao 18:17 29/11/2026. So du:22,630VND. ND: MB-TKThe PSP2607511900000418_TA MINH DUC, tai MoMo. ND TA MINH DUC Chuyen tien -CT';
+  const parsed = parseBankNotification({ app: 'BIDV SmartBanking', body: bidvSample });
+  assert(parsed !== null, 'BIDV message should parse');
+  assertEqual(parsed.provider, 'bidv');
+  assertEqual(parsed.walletId, 'wallet_bidv');
+  assertEqual(parsed.accountMask, '215xxx3578');
+  assertEqual(parsed.direction, 'out');
+  assertEqual(parsed.amount, 600000);
+  assertEqual(parsed.balanceAfter, 22630);
+  assertEqual(parsed.occurredAt, '2026-11-29T18:17:00+07:00');
+  const hint = detectSingleSidedTransfer({ ...parsed, rawBody: bidvSample });
+  assertEqual(hint.isSuggestedTransfer, true);
+  assertEqual(hint.suggestedTargetWalletId, 'wallet_momo');
+});
+
+// 3. VCB, Techcombank, Cake, MoMo, Viettel Money parsers
+await test('VCB, Techcombank, Cake, MoMo, Viettel Money parsers', () => {
+  const vcb = parseBankNotification({
+    body: 'SD TK 0011xxx1234 -150,000VND luc 03-12-2026 12:30:15. SD: 5,420,000VND. Ref MBVCB.12345.An trua com tam',
+  });
+  assertEqual(vcb.provider, 'vcb');
+  assertEqual(vcb.amount, 150000);
+  assertEqual(vcb.balanceAfter, 5420000);
+
+  const tcb = parseBankNotification({
+    app: 'Techcombank',
+    body: 'TK 1903xxx8899\nSo tien GD: -85,000 VND\nSo du: 12,300,000 VND\nNoi dung: Highlands Coffee',
+  });
+  assertEqual(tcb.provider, 'techcombank');
+  assertEqual(tcb.amount, 85000);
+  assertEqual(tcb.balanceAfter, 12300000);
+
+  const cake = parseBankNotification({
+    app: 'Cake',
+    body: 'Tài khoản Cake 098xxx123 vừa thay đổi +45.200 đ lúc 09:00 01/12/2026. Số dư khả dụng: 3.495.200 đ. Nội dung: Tra lai thang 11',
+  });
+  assertEqual(cake.provider, 'cake');
+  assertEqual(cake.direction, 'in');
+  assertEqual(cake.amount, 45200);
+  assertEqual(cake.balanceAfter, 3495200);
+
+  const momo = parseBankNotification({
+    app: 'MoMo',
+    body: 'Nạp tiền thành công +600.000đ vào Ví MoMo từ BIDV lúc 18:17 29/11/2026. Số dư ví: 1.250.000đ.',
+  });
+  assertEqual(momo.provider, 'momo');
+  assertEqual(momo.direction, 'in');
+  assertEqual(momo.amount, 600000);
+  assertEqual(momo.balanceAfter, 1250000);
+
+  const viettel = parseBankNotification({
+    app: 'Viettel Money',
+    body: 'Viettel Money: TK 9704xxx -50,000 VND luc 14:10 03/12/2026. SD: 840,000 VND. ND: Nap dien thoai',
+  });
+  assertEqual(viettel.provider, 'viettel_money');
+  assertEqual(viettel.amount, 50000);
+  assertEqual(viettel.balanceAfter, 840000);
+});
+
+// 4. Two-sided transfer pairing (+-5 min)
+await test('Two-sided BIDV -600k and MoMo +600k pairing', () => {
+  const recA = {
+    id: 'r1',
+    walletId: 'wallet_bidv',
+    direction: 'out',
+    amount: 600000,
+    occurredAt: '2026-11-29T18:17:00+07:00',
+    status: 'pending',
+    pairedRecordId: null,
+  };
+  const recB = {
+    id: 'r2',
+    walletId: 'wallet_momo',
+    direction: 'in',
+    amount: 600000,
+    occurredAt: '2026-11-29T18:17:30+07:00',
+    status: 'pending',
+    pairedRecordId: null,
+  };
+  const match = findPairedTransferRecord(recB, [recA]);
+  assertEqual(match?.id, 'r1');
+});
+
+// 5. Smart text & instant auto-classify + user-edit learning
+await test('Smart text parsing, instant auto-classify & user_learned rule priority', () => {
+  const smart = parseSmartText('cà phê 35k momo', DEFAULT_WALLETS);
+  assertEqual(smart.amount, 35000);
+  assertEqual(smart.walletId, 'wallet_momo');
+  assertEqual(smart.type, 'expense');
+
+  const cls1 = classifyTransactionInstant(smart.cleanNote, smart.type, DEFAULT_CATEGORY_RULES, DEFAULT_CATEGORIES);
+  assertEqual(cls1.categoryId, 'cat_food');
+  assertEqual(cls1.confidence, 'high');
+
+  const learned = buildLearnedRule('highlands tang ban', 'cat_family', 'expense');
+  const cls2 = classifyTransactionInstant('highlands tang ban', 'expense', [...DEFAULT_CATEGORY_RULES, learned], DEFAULT_CATEGORIES);
+  assertEqual(cls2.categoryId, 'cat_family');
+});
+
+// 6. Pure ledger selectors: balance, So du discrepancy, budget 80%/100%, MoM
+await test('Ledger invariants: transfers excluded from cashflow, budgets & MoM calculations', () => {
+  const wallets = [{ id: 'w1', openingBalance: 1000000, latestBankBalance: 350000, sortOrder: 1 }];
+  const txs = [
+    { id: 't1', type: 'income', amount: 10000000, walletId: 'w1', occurredAt: '2026-12-01T09:00:00+07:00', categoryId: 'cat_salary' },
+    { id: 't2', type: 'expense', amount: 4500000, walletId: 'w1', occurredAt: '2026-12-02T12:00:00+07:00', categoryId: 'cat_food' },
+    { id: 't3', type: 'transfer', amount: 600000, walletId: 'w1', toWalletId: 'w2', occurredAt: '2026-12-02T18:00:00+07:00', categoryId: null },
+    { id: 't4', type: 'expense', amount: 3000000, walletId: 'w1', occurredAt: '2026-11-02T12:00:00+07:00', categoryId: 'cat_food' },
+  ];
+  const pendingRecs = [{ id: 'n1', walletId: 'w1', status: 'pending', amount: 500000 }];
+
+  const [ws] = computeWalletSummaries(wallets, txs, pendingRecs);
+  // 1,000,000 + 10,000,000 - 4,500,000 - 600,000 - 3,000,000 = 2,900,000 (pendingRecs ignored!)
+  assertEqual(ws.approvedBalance, 2900000);
+  assertEqual(ws.bankDiscrepancy, 350000 - 2900000);
+  assertEqual(ws.pendingCount, 1);
+
+  const cf = computeCashflowSummary(txs, '2026-12');
+  assertEqual(cf.income, 10000000);
+  assertEqual(cf.expense, 4500000); // transfer excluded!
+
+  const [b] = computeBudgetProgress([{ id: 'b1', monthKey: 'default', categoryId: 'cat_food', limitAmount: 5000000 }], txs, DEFAULT_CATEGORIES, '2026-12');
+  assertEqual(b.pct, 90);
+  assertEqual(b.status, 'warning');
+
+  const mom = computeMonthOverMonth(txs, DEFAULT_CATEGORIES, '2026-12');
+  assertEqual(mom.currentTotal, 4500000);
+  assertEqual(mom.previousTotal, 3000000);
+  assertEqual(mom.totalPctDelta, 50);
+});
+
+// 7. Full IndexedDB integration test: strict record-vs-entry approval & rollover timestamp
+await test('IndexedDB workflow: bank notification NEVER enters ledger until approved; paired transfer creates 1 tx', async () => {
+  const testDbName = `iet_test_db_${Date.now()}`;
+  const store = new LocalLedgerStore(testDbName);
+  await store.init();
+  await store.updateWalletOpeningBalance('wallet_bidv', 622630);
+
+  // Ingest BIDV (-600k, So du 22,630) and MoMo (+600k)
+  const r1 = await store.ingestRawNotification({
+    app: 'BIDV SmartBanking',
+    body: 'TK 215xxx3578 tai BIDV -600,000VND vao 18:17 29/11/2026. So du:22,630VND. ND: MB-TKThe PSP2607511900000418_TA MINH DUC, tai MoMo. ND TA MINH DUC Chuyen tien -CT',
+  });
+  const r2 = await store.ingestRawNotification({
+    app: 'MoMo',
+    body: 'Nạp tiền thành công +600.000đ vào Ví MoMo từ BIDV lúc 18:17 29/11/2026. Số dư ví: 1.250.000đ.',
+  });
+
+  assertEqual(r1.status, 'created');
+  assertEqual(r2.status, 'created');
+  assertEqual(r2.paired, true);
+
+  let snap = await store.getSnapshot();
+  assertEqual(snap.transactions.length, 0, 'Pending notifications must NOT create ledger transactions');
+  let [bidvSum] = computeWalletSummaries(snap.wallets, snap.transactions, snap.notificationRecords);
+  assertEqual(bidvSum.approvedBalance, 622630);
+  assertEqual(bidvSum.latestBankBalance, 22630);
+  assertEqual(bidvSum.bankDiscrepancy, -600000);
+
+  // Approve r1 -> creates 1 transfer transaction under original 29/11/2026 timestamp & marks both r1, r2 approved
+  const tx = await store.approveNotificationRecord(r1.record.id);
+  assertEqual(tx.type, 'transfer');
+  assertEqual(tx.walletId, 'wallet_bidv');
+  assertEqual(tx.toWalletId, 'wallet_momo');
+  assertEqual(tx.occurredAt, '2026-11-29T18:17:00+07:00');
+
+  snap = await store.getSnapshot();
+  assertEqual(snap.transactions.length, 1);
+  assertEqual(snap.notificationRecords.filter((r) => r.status === 'pending').length, 0);
+
+  const summaries = computeWalletSummaries(snap.wallets, snap.transactions, snap.notificationRecords);
+  bidvSum = summaries.find((w) => w.id === 'wallet_bidv');
+  const momoSum = summaries.find((w) => w.id === 'wallet_momo');
+  assertEqual(bidvSum.approvedBalance, 22630);
+  assertEqual(bidvSum.bankDiscrepancy, 0);
+  assertEqual(momoSum.approvedBalance, 600000);
+
+  // Clean up test DB
+  store.db?.close();
+  indexedDB.deleteDatabase(testDbName);
+});
+
+const passed = results.filter((r) => r.ok).length;
+const failed = results.filter((r) => !r.ok).length;
+
+const summaryEl = document.getElementById('summary');
+summaryEl.className = `summary ${failed === 0 ? 'pass' : 'fail'}`;
+summaryEl.textContent = `${passed}/${results.length} tests passed (${failed} failed)`;
+
+const resultsEl = document.getElementById('results');
+resultsEl.innerHTML = results
+  .map(
+    (r) => `<div class="case ${r.ok ? 'pass' : 'fail'}">
+      <strong>${r.ok ? 'PASS' : 'FAIL'}</strong>: ${r.name}${r.error ? ` — ${r.error}` : ''}
+    </div>`
+  )
+  .join('');
+
+window.__TEST_RESULTS__ = { passed, failed, total: results.length, results };

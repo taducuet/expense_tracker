@@ -1,0 +1,1258 @@
+import { ledgerStore } from './lib/db/idb-store.js';
+import { getSyncStatus, runSyncCycle, startSyncLifecycle } from './lib/db/sync-engine.js';
+import { evaluateCalcExpression, formatVnd } from './lib/format/vnd.js';
+import { t } from './lib/i18n/dictionaries.js';
+import { toDateKey } from './lib/ledger/balances.js';
+import { parseBankNotification } from './lib/parsers/bank-notifications.js';
+import { parseSmartText } from './lib/parsers/smart-text.js';
+import { renderAnalyticsView } from './ui/analytics-view.js';
+import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
+import { icon } from './ui/icons.js';
+import { renderOverviewView } from './ui/overview-view.js';
+import { renderQuickAddSheet } from './ui/quick-add-sheet.js';
+import { renderPasteModal, renderReviewView } from './ui/review-view.js';
+import { renderSettingsView } from './ui/settings-view.js';
+import { renderWalletsPlanView } from './ui/wallets-plan-view.js';
+
+const ROUTE_PATHS = {
+  overview: '/',
+  review: '/review',
+  analytics: '/analytics',
+  wallets: '/wallets',
+  settings: '/settings',
+};
+
+function currentIsoMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function shiftMonth(monthKey, delta) {
+  const [y, m] = monthKey.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getRecentMonths(count = 6) {
+  const base = currentIsoMonth();
+  const list = [];
+  for (let i = 0; i < count; i++) {
+    list.push(shiftMonth(base, -i));
+  }
+  return list;
+}
+
+function getRouteFromLocation() {
+  const p = window.location.pathname;
+  if (p === '/review') return 'review';
+  if (p === '/analytics') return 'analytics';
+  if (p === '/wallets' || p === '/budgets') return 'wallets';
+  if (p === '/settings') return 'settings';
+  return 'overview';
+}
+
+function getMonthFromLocation() {
+  const m = new URLSearchParams(window.location.search).get('month');
+  return m && /^\d{4}-\d{2}$/.test(m) ? m : currentIsoMonth();
+}
+
+function getReviewTabFromLocation() {
+  const tab = new URLSearchParams(window.location.search).get('tab');
+  return tab === 'approved' || tab === 'ignored' || tab === 'pending' ? tab : 'pending';
+}
+
+const state = {
+  route: getRouteFromLocation(),
+  currentMonthKey: getMonthFromLocation(),
+  monthMenuOpen: false,
+  reviewTab: getReviewTabFromLocation(),
+  expandedRawIds: new Set(),
+  reviewDrafts: {},
+  inlineCashText: '',
+  inlineCashError: '',
+  pasteDraft: '',
+  pasteError: '',
+  pendingDelete: null,
+  selectedTxId: null,
+  showAddWallet: false,
+  showPasteModal: false,
+  toast: null,
+  toastTimer: null,
+  snapshot: null,
+  quickAdd: {
+    open: new URLSearchParams(window.location.search).get('quickAdd') === '1',
+    tab: 'calc',
+    type: 'expense',
+    calcExpr: '',
+    walletId: 'wallet_cash',
+    toWalletId: 'wallet_momo',
+    note: '',
+    overrideCategoryId: null,
+    smartText: '',
+  },
+};
+
+let shellRoot = null;
+let quickAddDialog = null;
+let pasteDialog = null;
+let txDetailDialog = null;
+let toastRoot = null;
+let lastDialogOpener = null;
+
+function buildHref(route, overrides = {}) {
+  const path = ROUTE_PATHS[route] || '/';
+  const params = new URLSearchParams();
+  const month = overrides.month ?? state.currentMonthKey;
+  const tab = overrides.tab ?? state.reviewTab;
+  if ((route === 'overview' || route === 'analytics' || route === 'wallets') && month !== currentIsoMonth()) {
+    params.set('month', month);
+  }
+  if (route === 'review' && tab && tab !== 'pending') {
+    params.set('tab', tab);
+  }
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+function syncUrl(push = false) {
+  const nextUrl = buildHref(state.route);
+  const currentUrl = `${window.location.pathname}${window.location.search}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState({}, '', nextUrl);
+    else window.history.replaceState({}, '', nextUrl);
+  }
+}
+
+function effectiveState() {
+  const snapshot = state.pendingDelete && state.snapshot
+    ? {
+        ...state.snapshot,
+        transactions: state.snapshot.transactions.filter((tx) => tx.id !== state.pendingDelete.txId),
+      }
+    : state.snapshot;
+  return {
+    ...state,
+    snapshot,
+    syncStatus: getSyncStatus(),
+  };
+}
+
+function ensureMount() {
+  if (shellRoot) return;
+  const app = document.getElementById('app');
+  app.innerHTML = '';
+
+  shellRoot = document.createElement('div');
+  shellRoot.id = 'shell-root';
+
+  quickAddDialog = document.createElement('dialog');
+  quickAddDialog.id = 'quick-add-dialog';
+  quickAddDialog.className = 'sheet-dialog';
+  quickAddDialog.setAttribute('aria-labelledby', 'quick-add-title');
+
+  pasteDialog = document.createElement('dialog');
+  pasteDialog.id = 'paste-dialog';
+  pasteDialog.className = 'sheet-dialog';
+  pasteDialog.setAttribute('aria-labelledby', 'paste-modal-title');
+
+  txDetailDialog = document.createElement('dialog');
+  txDetailDialog.id = 'tx-detail-dialog';
+  txDetailDialog.className = 'sheet-dialog';
+  txDetailDialog.setAttribute('aria-labelledby', 'tx-detail-title');
+
+  toastRoot = document.createElement('div');
+  toastRoot.id = 'toast-root';
+
+  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, toastRoot);
+
+  quickAddDialog.addEventListener('close', () => {
+    if (state.quickAdd.open) {
+      state.quickAdd.open = false;
+      quickAddDialog.innerHTML = '';
+      restoreOpenerFocus();
+    }
+  });
+  quickAddDialog.addEventListener('click', (e) => {
+    if (e.target === quickAddDialog) closeQuickAdd();
+  });
+
+  pasteDialog.addEventListener('close', () => {
+    if (state.showPasteModal) {
+      state.showPasteModal = false;
+      state.pasteError = '';
+      pasteDialog.innerHTML = '';
+      restoreOpenerFocus();
+    }
+  });
+  pasteDialog.addEventListener('click', (e) => {
+    if (e.target === pasteDialog) closePasteModal();
+  });
+
+  txDetailDialog.addEventListener('close', () => {
+    if (state.selectedTxId) {
+      state.selectedTxId = null;
+      txDetailDialog.innerHTML = '';
+      restoreOpenerFocus();
+    }
+  });
+  txDetailDialog.addEventListener('click', (e) => {
+    if (e.target === txDetailDialog) closeTxDetail();
+  });
+}
+
+function restoreOpenerFocus() {
+  if (lastDialogOpener && document.contains(lastDialogOpener) && typeof lastDialogOpener.focus === 'function') {
+    lastDialogOpener.focus();
+  }
+  lastDialogOpener = null;
+}
+
+function captureFocusState(container) {
+  const el = document.activeElement;
+  if (!el || !container || !container.contains(el)) return null;
+
+  let selector = null;
+  if (el.id) {
+    selector = `#${CSS.escape(el.id)}`;
+  } else if (el.hasAttribute('data-action')) {
+    const attrs = ['data-action', 'data-key', 'data-tab', 'data-type', 'data-wallet-id', 'data-record-id', 'data-tx-id', 'data-rule-id', 'data-lang', 'data-theme', 'data-month'];
+    selector = attrs
+      .filter((a) => el.hasAttribute(a))
+      .map((a) => `[${a}="${CSS.escape(el.getAttribute(a))}"]`)
+      .join('');
+  } else if (el.hasAttribute('data-nav')) {
+    const parentCls = el.classList.contains('sidebar-item')
+      ? '.desktop-sidebar'
+      : el.classList.contains('nav-tab')
+        ? '.bottom-nav'
+        : '.main-column';
+    selector = `${parentCls} [data-nav="${CSS.escape(el.getAttribute('data-nav'))}"]`;
+  } else if (el.hasAttribute('data-field')) {
+    const card = el.closest('[data-record-id]');
+    if (card) {
+      selector = `[data-record-id="${CSS.escape(card.getAttribute('data-record-id'))}"] [data-field="${CSS.escape(el.getAttribute('data-field'))}"]`;
+    }
+  } else if (el.getAttribute('name')) {
+    const form = el.closest('[data-form]');
+    const formPrefix = form ? `[data-form="${CSS.escape(form.getAttribute('data-form'))}"] ` : '';
+    selector = `${formPrefix}[name="${CSS.escape(el.getAttribute('name'))}"]`;
+  }
+
+  return {
+    selector,
+    selStart: typeof el.selectionStart === 'number' ? el.selectionStart : null,
+    selEnd: typeof el.selectionEnd === 'number' ? el.selectionEnd : null,
+  };
+}
+
+function restoreFocusState(container, saved) {
+  if (!saved?.selector || !container) return;
+  const nextEl = container.querySelector(saved.selector);
+  if (nextEl && typeof nextEl.focus === 'function') {
+    nextEl.focus({ preventScroll: true });
+    if (typeof saved.selStart === 'number' && typeof nextEl.setSelectionRange === 'function') {
+      try {
+        nextEl.setSelectionRange(saved.selStart, saved.selEnd ?? saved.selStart);
+      } catch (_) {
+        // ignore non-text inputs
+      }
+    }
+  }
+}
+
+function renderToast() {
+  ensureMount();
+  if (!state.toast) {
+    toastRoot.innerHTML = '';
+    return;
+  }
+  const { message, actionLabel, actionName } = state.toast;
+  toastRoot.innerHTML = `
+    <div class="toast-banner" role="status" aria-live="polite">
+      <span>${escapeHtml(message)}</span>
+      ${
+        actionLabel && actionName
+          ? `<button type="button" class="toast-undo-btn" data-action="${escapeHtml(actionName)}">${escapeHtml(actionLabel)}</button>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function showToast(message, options = {}) {
+  state.toast = {
+    message,
+    actionLabel: options.actionLabel || null,
+    actionName: options.actionName || null,
+  };
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  renderToast();
+  state.toastTimer = setTimeout(() => {
+    state.toast = null;
+    renderToast();
+  }, options.durationMs || 3200);
+}
+
+function applyThemeAndLang(settings) {
+  const theme = settings?.theme || 'light';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.lang = settings?.language || 'vi';
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    const surfaceColor = getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-surface').trim();
+    if (surfaceColor) metaTheme.setAttribute('content', surfaceColor);
+  }
+}
+
+function navigate(route, push = true) {
+  state.route = route;
+  state.monthMenuOpen = false;
+  syncUrl(push);
+  renderShell();
+}
+
+function renderShell() {
+  if (!state.snapshot) return;
+  ensureMount();
+
+  const viewState = effectiveState();
+  const lang = viewState.snapshot.settings.language || 'vi';
+  const pendingCount = viewState.snapshot.notificationRecords.filter((r) => r.status === 'pending').length;
+
+  applyThemeAndLang(viewState.snapshot.settings);
+
+  let mainHtml = '';
+  if (state.route === 'overview') mainHtml = renderOverviewView(viewState);
+  else if (state.route === 'review') mainHtml = renderReviewView(viewState);
+  else if (state.route === 'analytics') mainHtml = renderAnalyticsView(viewState);
+  else if (state.route === 'wallets') mainHtml = renderWalletsPlanView(viewState);
+  else if (state.route === 'settings') mainHtml = renderSettingsView(viewState);
+
+  const mobileNavItems = [
+    { id: 'overview', label: t(lang, 'navOverview'), iconName: 'grid' },
+    { id: 'review', label: t(lang, 'navReview'), iconName: 'list', badge: pendingCount },
+    { id: 'analytics', label: t(lang, 'navAnalytics'), iconName: 'chartBar' },
+    { id: 'wallets', label: t(lang, 'navWallets'), iconName: 'wallet' },
+  ];
+  const desktopNavItems = [
+    ...mobileNavItems,
+    { id: 'settings', label: t(lang, 'navSettings'), iconName: 'gear' },
+  ];
+  const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
+  const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
+  const recentMonths = getRecentMonths(6);
+  const focusSaved = captureFocusState(shellRoot);
+
+  shellRoot.innerHTML = `
+    <div class="app-shell">
+      <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
+        <div class="brand-lockup" style="padding:0 12px;">
+          <div class="brand-mark">${icon('wallet', 18)}</div>
+          <div>
+            <div class="brand-title">${escapeHtml(t(lang, 'appName'))}</div>
+            <div class="text-muted" style="font-size:0.6875rem;">${escapeHtml(t(lang, 'appSubtitle'))}</div>
+          </div>
+        </div>
+
+        <button type="button" class="drawer-fab" data-action="open-quick-add">
+          ${icon('plus', 20)}
+          <span>${escapeHtml(t(lang, 'navAdd'))}</span>
+        </button>
+
+        <nav class="sidebar-nav" aria-label="Primary">
+          ${desktopNavItems
+            .map(
+              (item) => `
+            <a href="${escapeHtml(buildHref(item.id))}" class="sidebar-item ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
+              ${icon(item.iconName, 20)}
+              <span>${escapeHtml(item.label)}</span>
+              ${item.badge > 0 ? `<span class="sidebar-badge">${item.badge}</span>` : ''}
+            </a>
+          `
+            )
+            .join('')}
+        </nav>
+      </aside>
+
+      <div class="main-column">
+        <header class="top-bar">
+          <div class="brand-wordmark">${escapeHtml(t(lang, 'appName'))}</div>
+          <div class="top-bar-route">${escapeHtml(activeRouteLabel)}</div>
+          <div class="top-actions">
+            ${
+              showMonthPill
+                ? `<div class="month-pill-wrap">
+                    <button type="button" class="month-pill-btn" data-action="toggle-month-menu" aria-expanded="${state.monthMenuOpen ? 'true' : 'false'}" aria-haspopup="dialog">
+                      <span>${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))}</span>
+                      ${icon('chevronDown', 16)}
+                    </button>
+                    ${
+                      state.monthMenuOpen
+                        ? `<div class="month-popover" role="dialog" aria-label="${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))}">
+                            <div class="month-popover-nav">
+                              <button type="button" class="icon-btn" style="min-width:36px;min-height:36px;padding:0;" data-action="prev-month" aria-label="Previous month">${icon('chevronLeft', 18)}</button>
+                              <button type="button" class="btn btn-secondary btn-sm" style="min-height:34px;padding:0 12px;" data-action="current-month">${escapeHtml(t(lang, 'jumpCurrentMonth'))}</button>
+                              <button type="button" class="icon-btn" style="min-width:36px;min-height:36px;padding:0;" data-action="next-month" aria-label="Next month">${icon('chevronRight', 18)}</button>
+                            </div>
+                            <div class="month-popover-grid">
+                              ${recentMonths
+                                .map(
+                                  (m) => `
+                                <button type="button" class="month-choice-btn ${m === state.currentMonthKey ? 'active' : ''}" data-action="pick-month" data-month="${escapeHtml(m)}">
+                                  ${escapeHtml(formatMonthLabel(m, lang))}
+                                </button>
+                              `
+                                )
+                                .join('')}
+                            </div>
+                          </div>`
+                        : ''
+                    }
+                  </div>`
+                : ''
+            }
+            <button type="button" class="icon-btn desktop-only-action" data-action="toggle-lang" aria-label="Toggle language">
+              ${icon('globe', 18)}
+              <span>${lang.toUpperCase()}</span>
+            </button>
+            <button type="button" class="icon-btn desktop-only-action" data-action="toggle-theme" aria-label="Toggle theme">
+              ${icon(viewState.snapshot.settings.theme === 'dark' ? 'sun' : 'moon', 18)}
+            </button>
+            <a href="${escapeHtml(buildHref('settings'))}" class="top-gear-btn" data-nav="settings" aria-label="${escapeHtml(t(lang, 'navSettings'))}" ${state.route === 'settings' ? 'aria-current="page"' : ''}>
+              ${icon('gear', 20)}
+            </a>
+          </div>
+        </header>
+
+        <main class="content-container">
+          ${mainHtml}
+        </main>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Mobile Navigation">
+        ${mobileNavItems
+          .map(
+            (item) => `
+          <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
+            <span class="nav-indicator">
+              ${icon(item.iconName, 20)}
+              ${item.badge > 0 ? `<span class="nav-badge">${item.badge}</span>` : ''}
+            </span>
+            <span class="nav-tab-label">${escapeHtml(item.label)}</span>
+          </a>
+        `
+          )
+          .join('')}
+      </nav>
+
+      <button type="button" class="m3-fab" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
+        ${icon('plus', 24)}
+      </button>
+    </div>
+  `;
+
+  restoreFocusState(shellRoot, focusSaved);
+}
+
+function renderTxDetailModal() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.selectedTxId) {
+    if (txDetailDialog.open) txDetailDialog.close();
+    txDetailDialog.innerHTML = '';
+    return;
+  }
+
+  const viewState = effectiveState();
+  const tx = viewState.snapshot.transactions.find((item) => item.id === state.selectedTxId);
+  if (!tx) {
+    closeTxDetail();
+    return;
+  }
+
+  const lang = viewState.snapshot.settings.language || 'vi';
+  const walletMap = new Map(viewState.snapshot.wallets.map((w) => [w.id, w]));
+  const catMap = new Map(viewState.snapshot.categories.map((c) => [c.id, c]));
+  const wallet = walletMap.get(tx.walletId);
+  const toWallet = tx.toWalletId ? walletMap.get(tx.toWalletId) : null;
+  const cat = catMap.get(tx.categoryId);
+  const isTransfer = tx.type === 'transfer';
+  const isIncome = tx.type === 'income';
+  const amtPrefix = isTransfer ? '' : isIncome ? '+' : '-';
+  const amtClass = isIncome ? 'text-income' : isTransfer ? 'text-transfer' : 'text-expense';
+  const catLabel = isTransfer
+    ? `${wallet?.name || ''} → ${toWallet?.name || ''}`
+    : cat
+      ? lang === 'vi'
+        ? cat.nameVi
+        : cat.nameEn
+      : t(lang, 'autoClassifiedHint');
+
+  const wasOpen = txDetailDialog.open;
+  txDetailDialog.innerHTML = `
+    <div class="sheet-body">
+      <div class="sheet-drag-handle" aria-hidden="true"></div>
+      <div class="card-header" style="margin-bottom:0;">
+        <h2 id="tx-detail-title" class="card-title">${escapeHtml(t(lang, 'txDetailTitle'))}</h2>
+        <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+      </div>
+
+      <div class="calc-display" style="align-items:flex-start;gap:4px;">
+        <div class="calc-value tabular ${amtClass}">${amtPrefix}${escapeHtml(formatVnd(tx.amount, lang))}</div>
+        <div style="font-weight:600;font-size:0.9375rem;">${escapeHtml(tx.note || catLabel)}</div>
+        <div class="text-muted" style="font-size:0.75rem;">
+          ${escapeHtml(formatDateHeading(toDateKey(tx.occurredAt), lang))} • ${escapeHtml(formatTimeShort(tx.occurredAt))} • ${escapeHtml(wallet?.name || '')}${toWallet ? ` → ${escapeHtml(toWallet.name)}` : ''}
+        </div>
+      </div>
+
+      ${
+        !isTransfer
+          ? `<div>
+              <label class="field-label" for="detail-cat-select">${escapeHtml(t(lang, 'categoryLabel'))}</label>
+              <select id="detail-cat-select" class="select" data-action="change-tx-cat" data-tx-id="${escapeHtml(tx.id)}">
+                ${viewState.snapshot.categories
+                  .filter((c) => c.type === tx.type)
+                  .map(
+                    (c) => `<option value="${escapeHtml(c.id)}" ${c.id === tx.categoryId ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>`
+          : ''
+      }
+
+      <button type="button" class="btn btn-danger-soft" data-action="delete-tx" data-tx-id="${escapeHtml(tx.id)}">
+        ${icon('trash', 16)}
+        <span>${escapeHtml(t(lang, 'deleteTransactionBtn'))}</span>
+      </button>
+    </div>
+  `;
+
+  if (!wasOpen) {
+    txDetailDialog.showModal();
+    const initial = txDetailDialog.querySelector('#detail-cat-select, [data-action="delete-tx"]');
+    initial?.focus({ preventScroll: true });
+  }
+}
+
+function renderQuickAddModal(moveInitialFocus = false) {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.quickAdd.open) {
+    if (quickAddDialog.open) quickAddDialog.close();
+    quickAddDialog.innerHTML = '';
+    return;
+  }
+
+  const wasOpen = quickAddDialog.open;
+  const focusSaved = wasOpen && !moveInitialFocus ? captureFocusState(quickAddDialog) : null;
+  quickAddDialog.innerHTML = renderQuickAddSheet(effectiveState());
+
+  if (!wasOpen) {
+    quickAddDialog.showModal();
+  }
+  if (!wasOpen || moveInitialFocus) {
+    const initialEl = quickAddDialog.querySelector('[data-initial-focus]') || quickAddDialog.querySelector('button, input, select');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    restoreFocusState(quickAddDialog, focusSaved);
+  }
+}
+
+function renderPasteModalDialog() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.showPasteModal) {
+    if (pasteDialog.open) pasteDialog.close();
+    pasteDialog.innerHTML = '';
+    return;
+  }
+
+  const wasOpen = pasteDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(pasteDialog) : null;
+  pasteDialog.innerHTML = renderPasteModal(effectiveState());
+
+  if (!wasOpen) {
+    pasteDialog.showModal();
+    const initialEl = pasteDialog.querySelector('[data-initial-focus]') || pasteDialog.querySelector('textarea, button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    restoreFocusState(pasteDialog, focusSaved);
+  }
+}
+
+function openQuickAdd(openerEl = null) {
+  state.monthMenuOpen = false;
+  if (openerEl) lastDialogOpener = openerEl;
+  else if (document.activeElement && document.activeElement !== document.body) {
+    lastDialogOpener = document.activeElement;
+  }
+  state.quickAdd.open = true;
+  renderQuickAddModal(true);
+}
+
+function closeQuickAdd() {
+  state.quickAdd.open = false;
+  if (quickAddDialog?.open) quickAddDialog.close();
+  if (quickAddDialog) quickAddDialog.innerHTML = '';
+  restoreOpenerFocus();
+}
+
+function openPasteModal(openerEl = null) {
+  state.monthMenuOpen = false;
+  if (openerEl) lastDialogOpener = openerEl;
+  state.pasteError = '';
+  state.showPasteModal = true;
+  renderPasteModalDialog();
+}
+
+function closePasteModal() {
+  state.showPasteModal = false;
+  state.pasteError = '';
+  if (pasteDialog?.open) pasteDialog.close();
+  if (pasteDialog) pasteDialog.innerHTML = '';
+  restoreOpenerFocus();
+}
+
+function openTxDetail(txId, openerEl = null) {
+  state.monthMenuOpen = false;
+  if (openerEl) lastDialogOpener = openerEl;
+  state.selectedTxId = txId;
+  renderTxDetailModal();
+}
+
+function closeTxDetail() {
+  state.selectedTxId = null;
+  if (txDetailDialog?.open) txDetailDialog.close();
+  if (txDetailDialog) txDetailDialog.innerHTML = '';
+  restoreOpenerFocus();
+}
+
+function renderAll() {
+  renderShell();
+  renderQuickAddModal();
+  renderPasteModalDialog();
+  renderTxDetailModal();
+  renderToast();
+}
+
+async function refreshSnapshot() {
+  state.snapshot = await ledgerStore.getSnapshot();
+  renderAll();
+}
+
+async function commitPendingDelete() {
+  if (!state.pendingDelete) return;
+  const { txId, timer } = state.pendingDelete;
+  clearTimeout(timer);
+  state.pendingDelete = null;
+  await ledgerStore.deleteTransaction(txId);
+}
+
+async function saveQuickAddCalc() {
+  const amount = evaluateCalcExpression(state.quickAdd.calcExpr);
+  if (!amount || amount <= 0) return;
+  const lang = state.snapshot?.settings?.language || 'vi';
+  const tx = await ledgerStore.addManualTransaction({
+    type: state.quickAdd.type,
+    amount,
+    walletId: state.quickAdd.walletId,
+    toWalletId: state.quickAdd.type === 'transfer' ? state.quickAdd.toWalletId : null,
+    categoryId: state.quickAdd.overrideCategoryId,
+    note: state.quickAdd.note,
+    source: 'manual',
+  });
+  const cat = state.snapshot.categories.find((c) => c.id === tx.categoryId);
+  const catLabel = cat ? (lang === 'vi' ? cat.nameVi : cat.nameEn) : t(lang, 'typeTransfer');
+  state.quickAdd.calcExpr = '';
+  state.quickAdd.note = '';
+  state.quickAdd.overrideCategoryId = null;
+  closeQuickAdd();
+  showToast(t(lang, 'savedToast', { category: catLabel }));
+}
+
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function triggerReminderNotification(isTest = false) {
+  const snap = await ledgerStore.getSnapshot();
+  const lang = snap.settings.language || 'vi';
+  const pendingCount = snap.notificationRecords.filter((r) => r.status === 'pending').length;
+
+  const title = lang === 'vi' ? 'Sổ Thu Chi — Kiểm tra cuối ngày' : 'LedgerVND — Daily Check-in';
+  const body =
+    lang === 'vi'
+      ? pendingCount > 0
+        ? `Bạn có ${pendingCount} biến động ngân hàng/ví chờ duyệt + đừng quên ghi chi tiêu tiền mặt hôm nay.`
+        : 'Chạm để ghi nhanh các khoản chi tiêu tiền mặt hôm nay!'
+      : pendingCount > 0
+        ? `You have ${pendingCount} bank/wallet record(s) awaiting approval + log today's cash expenses.`
+        : 'Tap to log any cash expenses from today!';
+
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg?.showNotification) {
+      await reg.showNotification(title, { body, icon: '/icons/icon-192.svg', data: { url: '/review' } });
+    } else {
+      new Notification(title, { body });
+    }
+    if (isTest) showToast(title);
+  } else if (isTest) {
+    showToast(`${title}: ${body}`);
+  }
+}
+
+function startDailyReminderLoop() {
+  setInterval(async () => {
+    if (!state.snapshot?.settings?.dailyReminderEnabled) return;
+    const target = state.snapshot.settings.dailyReminderTime || '21:00';
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const todayStamp = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    const sentKey = `iet_reminder_sent_${todayStamp}_${target}`;
+    if (hhmm === target && !localStorage.getItem(sentKey)) {
+      localStorage.setItem(sentKey, '1');
+      await triggerReminderNotification(false);
+    }
+  }, 30_000);
+}
+
+async function simulateBidvAndMomo() {
+  const sampleBidv =
+    'TK 215xxx3578 tai BIDV -600,000VND vao 18:17 29/11/2026. So du:22,630VND. ND: MB-TKThe PSP2607511900000418_TA MINH DUC, tai MoMo. ND TA MINH DUC Chuyen tien -CT';
+  const sampleMomo =
+    'Nạp tiền thành công +600.000đ vào Ví MoMo từ BIDV lúc 18:17 29/11/2026. Số dư ví: 1.250.000đ.';
+
+  const secret = state.snapshot?.settings?.webhookSecret || 'iet-s23-local-secret';
+  try {
+    await fetch('/api/ingest/notification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ app: 'BIDV SmartBanking', title: 'BIDV', body: sampleBidv }),
+    });
+    await fetch('/api/ingest/notification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ app: 'MoMo', title: 'MoMo', body: sampleMomo }),
+    });
+    await runSyncCycle();
+  } catch (_) {
+    await ledgerStore.ingestRawNotification({ app: 'BIDV SmartBanking', body: sampleBidv });
+    await ledgerStore.ingestRawNotification({ app: 'MoMo', body: sampleMomo });
+  }
+  const lang = state.snapshot?.settings?.language || 'vi';
+  showToast(t(lang, 'simulateSuccess'));
+}
+
+function splitPasteMessages(rawBlock) {
+  const paragraphs = rawBlock
+    .split(/\n\s*\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks = [];
+  for (const para of paragraphs) {
+    const lines = para.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 1) {
+      const parsedLines = lines.filter((l) => parseBankNotification({ body: l })?.amount);
+      if (parsedLines.length >= 2) {
+        chunks.push(...lines);
+        continue;
+      }
+    }
+    chunks.push(para);
+  }
+  return chunks;
+}
+
+// Event Delegation
+document.addEventListener('click', async (e) => {
+  if (state.monthMenuOpen && !e.target.closest('.month-pill-wrap')) {
+    state.monthMenuOpen = false;
+    renderShell();
+  }
+
+  const navEl = e.target.closest('[data-nav]');
+  if (navEl) {
+    if (navEl.tagName === 'A' && (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) {
+      return;
+    }
+    e.preventDefault();
+    navigate(navEl.getAttribute('data-nav'));
+    return;
+  }
+
+  const actionEl = e.target.closest('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.getAttribute('data-action');
+  const lang = state.snapshot?.settings?.language || 'vi';
+
+  if (action === 'close-modals') {
+    if (state.quickAdd.open) closeQuickAdd();
+    if (state.showPasteModal) closePasteModal();
+    if (state.selectedTxId) closeTxDetail();
+    return;
+  }
+
+  if (action === 'toggle-month-menu') {
+    state.monthMenuOpen = !state.monthMenuOpen;
+    renderShell();
+  } else if (action === 'pick-month') {
+    state.currentMonthKey = actionEl.getAttribute('data-month') || currentIsoMonth();
+    state.monthMenuOpen = false;
+    syncUrl(false);
+    renderShell();
+  } else if (action === 'prev-month') {
+    state.currentMonthKey = shiftMonth(state.currentMonthKey, -1);
+    syncUrl(false);
+    renderShell();
+  } else if (action === 'next-month') {
+    state.currentMonthKey = shiftMonth(state.currentMonthKey, 1);
+    syncUrl(false);
+    renderShell();
+  } else if (action === 'current-month') {
+    state.currentMonthKey = currentIsoMonth();
+    state.monthMenuOpen = false;
+    syncUrl(false);
+    renderShell();
+  } else if (action === 'toggle-lang') {
+    await ledgerStore.updateSettings({ language: lang === 'vi' ? 'en' : 'vi' });
+  } else if (action === 'toggle-theme') {
+    const nextTheme = state.snapshot.settings.theme === 'dark' ? 'light' : 'dark';
+    await ledgerStore.updateSettings({ theme: nextTheme });
+  } else if (action === 'set-lang') {
+    await ledgerStore.updateSettings({ language: actionEl.getAttribute('data-lang') });
+  } else if (action === 'set-theme') {
+    await ledgerStore.updateSettings({ theme: actionEl.getAttribute('data-theme') });
+  } else if (action === 'open-quick-add') {
+    openQuickAdd(actionEl);
+  } else if (action === 'open-tx-detail') {
+    openTxDetail(actionEl.getAttribute('data-tx-id'), actionEl);
+  } else if (action === 'qa-tab') {
+    state.quickAdd.tab = actionEl.getAttribute('data-tab');
+    renderQuickAddModal(true);
+  } else if (action === 'qa-type') {
+    state.quickAdd.type = actionEl.getAttribute('data-type');
+    state.quickAdd.overrideCategoryId = null;
+    renderQuickAddModal();
+  } else if (action === 'qa-wallet') {
+    state.quickAdd.walletId = actionEl.getAttribute('data-wallet-id');
+    if (state.quickAdd.toWalletId === state.quickAdd.walletId) {
+      const other = state.snapshot.wallets.find((w) => w.id !== state.quickAdd.walletId && !w.isArchived);
+      if (other) state.quickAdd.toWalletId = other.id;
+    }
+    renderQuickAddModal();
+  } else if (action === 'qa-key') {
+    const key = actionEl.getAttribute('data-key');
+    if (key === 'DEL') {
+      state.quickAdd.calcExpr = state.quickAdd.calcExpr.slice(0, -1);
+    } else {
+      state.quickAdd.calcExpr += key;
+    }
+    renderQuickAddModal();
+  } else if (action === 'qa-save') {
+    await saveQuickAddCalc();
+  } else if (action === 'delete-tx') {
+    const txId = actionEl.getAttribute('data-tx-id');
+    closeTxDetail();
+    if (state.pendingDelete) {
+      await commitPendingDelete();
+    }
+    state.pendingDelete = {
+      txId,
+      timer: setTimeout(() => {
+        commitPendingDelete();
+      }, 5000),
+    };
+    renderShell();
+    showToast(t(lang, 'deletedUndoToast'), {
+      actionLabel: t(lang, 'undoAction'),
+      actionName: 'undo-delete',
+      durationMs: 5000,
+    });
+  } else if (action === 'undo-delete') {
+    if (state.pendingDelete) {
+      clearTimeout(state.pendingDelete.timer);
+      state.pendingDelete = null;
+      renderShell();
+      showToast(t(lang, 'restoredToast'));
+    }
+  } else if (action === 'set-review-tab') {
+    state.reviewTab = actionEl.getAttribute('data-tab');
+    syncUrl(false);
+    renderShell();
+  } else if (action === 'open-paste-modal') {
+    openPasteModal(actionEl);
+  } else if (action === 'toggle-raw') {
+    const id = actionEl.getAttribute('data-record-id');
+    if (state.expandedRawIds.has(id)) state.expandedRawIds.delete(id);
+    else state.expandedRawIds.add(id);
+    renderShell();
+  } else if (action === 'ignore-record') {
+    const id = actionEl.getAttribute('data-record-id');
+    delete state.reviewDrafts[id];
+    await ledgerStore.ignoreNotificationRecord(id);
+  } else if (action === 'approve-record') {
+    const id = actionEl.getAttribute('data-record-id');
+    const card = actionEl.closest('article[data-record-id]');
+    const draft = state.reviewDrafts[id];
+    const note = draft?.note ?? card?.querySelector('[data-field="note"]')?.value;
+    const mode = draft?.mode ?? card?.querySelector('[data-field="mode"]')?.value;
+    const selVal = draft?.targetValue ?? card?.querySelector('[data-field="categoryOrTarget"]')?.value ?? '';
+
+    const overrides = { note };
+    if (mode === 'transfer' || (!mode && selVal.startsWith('wallet:'))) {
+      overrides.asTransfer = true;
+      if (selVal.startsWith('wallet:')) overrides.toWalletId = selVal.slice(7);
+    } else if (mode === 'category') {
+      overrides.asTransfer = false;
+      if (selVal.startsWith('cat:')) overrides.categoryId = selVal.slice(4);
+    }
+    delete state.reviewDrafts[id];
+    await ledgerStore.approveNotificationRecord(id, overrides);
+  } else if (action === 'approve-all-pending') {
+    state.reviewDrafts = {};
+    await ledgerStore.approveAllPending();
+  } else if (action === 'toggle-add-wallet') {
+    state.showAddWallet = !state.showAddWallet;
+    renderShell();
+  } else if (action === 'edit-opening') {
+    const walletId = actionEl.getAttribute('data-wallet-id');
+    const wallet = state.snapshot.wallets.find((w) => w.id === walletId);
+    const val = window.prompt(
+      `${wallet?.name} — ${t(lang, 'openingBalance')} (VND):`,
+      String(wallet?.openingBalance || 0)
+    );
+    if (val !== null) {
+      await ledgerStore.updateWalletOpeningBalance(walletId, parseInt(val.replace(/[^\d-]/g, ''), 10) || 0);
+    }
+  } else if (action === 'post-recurring') {
+    await ledgerStore.postRecurringForMonth(actionEl.getAttribute('data-rule-id'), state.currentMonthKey);
+  } else if (action === 'simulate-bidv') {
+    await simulateBidvAndMomo();
+  } else if (action === 'enable-push') {
+    if ('Notification' in window) {
+      const perm = await Notification.requestPermission();
+      showToast(`Notification permission: ${perm}`);
+    }
+  } else if (action === 'test-push') {
+    await triggerReminderNotification(true);
+  } else if (action === 'sync-now') {
+    await runSyncCycle();
+    const syncErr = getSyncStatus().lastError;
+    renderShell();
+    showToast(syncErr ? `${t(lang, 'syncErrorBanner', { count: state.snapshot.pendingSyncCount })} (${syncErr})` : 'Synced');
+  } else if (action === 'export-json') {
+    downloadFile(
+      `ledger-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(state.snapshot, null, 2),
+      'application/json'
+    );
+  } else if (action === 'export-csv') {
+    const rows = [
+      ['id', 'occurred_at', 'type', 'amount', 'wallet_id', 'to_wallet_id', 'category_id', 'note', 'source'].join(','),
+      ...state.snapshot.transactions.map((tx) =>
+        [
+          tx.id,
+          tx.occurredAt,
+          tx.type,
+          tx.amount,
+          tx.walletId,
+          tx.toWalletId || '',
+          tx.categoryId || '',
+          `"${String(tx.note || '').replace(/"/g, '""')}"`,
+          tx.source,
+        ].join(',')
+      ),
+    ];
+    downloadFile(`transactions-${new Date().toISOString().slice(0, 10)}.csv`, rows.join('\n'), 'text/csv;charset=utf-8');
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const action = e.target.getAttribute('data-action');
+  if (action === 'qa-note') {
+    state.quickAdd.note = e.target.value;
+    renderQuickAddModal();
+  } else if (action === 'qa-smart-input') {
+    state.quickAdd.smartText = e.target.value;
+    renderQuickAddModal();
+  } else if (action === 'inline-cash-input') {
+    state.inlineCashText = e.target.value;
+    if (state.inlineCashError) {
+      state.inlineCashError = '';
+      renderShell();
+    }
+  } else if (action === 'paste-messages-input') {
+    state.pasteDraft = e.target.value;
+    if (state.pasteError) {
+      state.pasteError = '';
+      renderPasteModalDialog();
+    }
+  } else if (e.target.getAttribute('data-field') === 'note') {
+    const card = e.target.closest('article[data-record-id]');
+    const id = card?.getAttribute('data-record-id');
+    if (id) {
+      const existing = state.reviewDrafts[id] || {};
+      state.reviewDrafts[id] = {
+        ...existing,
+        note: e.target.value,
+      };
+    }
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const action = e.target.getAttribute('data-action');
+  const field = e.target.getAttribute('data-field');
+  const lang = state.snapshot?.settings?.language || 'vi';
+
+  if (action === 'qa-to-wallet') {
+    state.quickAdd.toWalletId = e.target.value;
+    renderQuickAddModal();
+  } else if (action === 'qa-cat-override') {
+    state.quickAdd.overrideCategoryId = e.target.value;
+    renderQuickAddModal();
+  } else if (action === 'change-tx-cat') {
+    const txId = e.target.getAttribute('data-tx-id');
+    const res = await ledgerStore.updateTransactionCategory(txId, e.target.value);
+    if (res?.learnedRule) {
+      showToast(t(lang, 'learnedToast', { keyword: res.learnedRule.keywordNormalized }));
+    }
+  } else if (field === 'mode' || field === 'categoryOrTarget') {
+    const card = e.target.closest('article[data-record-id]');
+    const id = card?.getAttribute('data-record-id');
+    const rec = id && state.snapshot?.notificationRecords.find((r) => r.id === id);
+    if (!id || !rec) return;
+
+    const noteVal = card.querySelector('[data-field="note"]')?.value ?? rec.cleanNote ?? '';
+    const prevDraft = state.reviewDrafts[id] || {};
+
+    if (field === 'mode') {
+      const nextMode = e.target.value;
+      let nextTarget = '';
+      if (nextMode === 'transfer') {
+        const otherWallets = state.snapshot.wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
+        const targetId =
+          rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+            ? rec.suggestedTargetWalletId
+            : otherWallets[0]?.id || '';
+        nextTarget = targetId ? `wallet:${targetId}` : '';
+      } else {
+        const txType = rec.direction === 'in' ? 'income' : 'expense';
+        const compatibleCats = state.snapshot.categories.filter((c) => c.type === txType);
+        const catId = rec.suggestedCategoryId || compatibleCats[0]?.id || '';
+        nextTarget = catId ? `cat:${catId}` : '';
+      }
+      state.reviewDrafts[id] = { ...prevDraft, note: noteVal, mode: nextMode, targetValue: nextTarget };
+      renderShell();
+    } else {
+      const modeVal = card.querySelector('[data-field="mode"]')?.value || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+      state.reviewDrafts[id] = { ...prevDraft, note: noteVal, mode: modeVal, targetValue: e.target.value };
+    }
+  }
+});
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target;
+  const formType = form.getAttribute('data-form');
+  if (!formType) return;
+  e.preventDefault();
+  const fd = new FormData(form);
+  const lang = state.snapshot?.settings?.language || 'vi';
+
+  if (formType === 'smart-quick-add') {
+    const raw = String(fd.get('smartText') || '');
+    const parsed = parseSmartText(raw, state.snapshot.wallets, state.quickAdd.walletId);
+    if (!parsed || !parsed.amount) return;
+    const tx = await ledgerStore.addManualTransaction({
+      type: parsed.type,
+      amount: parsed.amount,
+      walletId: parsed.walletId,
+      note: parsed.cleanNote,
+      source: 'smart_text',
+    });
+    const cat = state.snapshot.categories.find((c) => c.id === tx.categoryId);
+    const catLabel = cat ? (lang === 'vi' ? cat.nameVi : cat.nameEn) : '';
+    state.quickAdd.smartText = '';
+    closeQuickAdd();
+    showToast(t(lang, 'savedToast', { category: catLabel }));
+  } else if (formType === 'inline-cash-add') {
+    const raw = String(fd.get('smartText') || '');
+    state.inlineCashText = raw;
+    const parsed = parseSmartText(raw, state.snapshot.wallets, state.quickAdd.walletId);
+    if (!parsed || !parsed.amount) {
+      state.inlineCashError = t(lang, 'inlineCashError');
+      renderShell();
+      document.getElementById('inline-cash-input')?.focus();
+      return;
+    }
+    state.inlineCashText = '';
+    state.inlineCashError = '';
+    const tx = await ledgerStore.addManualTransaction({
+      type: parsed.type,
+      amount: parsed.amount,
+      walletId: parsed.walletId,
+      note: parsed.cleanNote,
+      source: 'smart_text',
+    });
+    const cat = state.snapshot.categories.find((c) => c.id === tx.categoryId);
+    const catLabel = cat ? (lang === 'vi' ? cat.nameVi : cat.nameEn) : '';
+    showToast(t(lang, 'savedToast', { category: catLabel }));
+  } else if (formType === 'paste-messages') {
+    const rawBlock = String(fd.get('messages') || '');
+    const chunks = splitPasteMessages(rawBlock);
+    let created = 0;
+    const unparsedChunks = [];
+
+    for (const chunk of chunks) {
+      const res = await ledgerStore.ingestRawNotification({ body: chunk });
+      if (res.status === 'created') created++;
+      else if (res.status === 'unparsed') unparsedChunks.push(chunk);
+    }
+
+    if (created === 0) {
+      state.pasteDraft = rawBlock;
+      state.pasteError = t(lang, 'pasteParseError');
+      renderPasteModalDialog();
+      document.getElementById('paste-messages-input')?.focus();
+      return;
+    }
+
+    if (unparsedChunks.length > 0) {
+      state.pasteDraft = unparsedChunks.join('\n\n');
+      state.pasteError = t(lang, 'pasteParseError');
+      renderPasteModalDialog();
+      document.getElementById('paste-messages-input')?.focus();
+    } else {
+      state.pasteDraft = '';
+      state.pasteError = '';
+      closePasteModal();
+    }
+
+    state.reviewTab = 'pending';
+    syncUrl(false);
+    renderShell();
+    showToast(lang === 'vi' ? `Đã trích xuất ${created} bản ghi chờ duyệt` : `Staged ${created} pending record(s)`);
+  } else if (formType === 'add-wallet') {
+    await ledgerStore.addWallet({
+      name: String(fd.get('name') || ''),
+      type: String(fd.get('type') || 'bank'),
+      openingBalance: Number(fd.get('openingBalance') || 0),
+    });
+    state.showAddWallet = false;
+    renderShell();
+  } else if (formType === 'save-budget') {
+    await ledgerStore.saveBudget({
+      monthKey: 'default',
+      categoryId: String(fd.get('categoryId') || '') || null,
+      limitAmount: Number(fd.get('limitAmount') || 0),
+    });
+    form.reset();
+  } else if (formType === 'add-recurring') {
+    await ledgerStore.saveRecurringRule({
+      title: String(fd.get('title') || ''),
+      amount: Number(fd.get('amount') || 0),
+      type: String(fd.get('type') || 'expense'),
+      walletId: String(fd.get('walletId') || 'wallet_bidv'),
+      dayOfMonth: Number(fd.get('dayOfMonth') || 1),
+    });
+    form.reset();
+  } else if (formType === 'save-reminder') {
+    await ledgerStore.updateSettings({
+      dailyReminderEnabled: fd.get('dailyReminderEnabled') === 'on',
+      dailyReminderTime: String(fd.get('dailyReminderTime') || '21:00'),
+    });
+    showToast(t(lang, 'save'));
+  } else if (formType === 'save-cloud') {
+    await ledgerStore.updateSettings({
+      webhookSecret: String(fd.get('webhookSecret') || ''),
+      supabaseUrl: String(fd.get('supabaseUrl') || ''),
+      supabaseAnonKey: String(fd.get('supabaseAnonKey') || ''),
+    });
+    showToast(t(lang, 'save'));
+  }
+});
+
+// Keyboard shortcuts: 'N' to open Quick Add, Escape to close month menu, Calculator digits/operators
+document.addEventListener('keydown', (e) => {
+  const activeTag = document.activeElement?.tagName;
+  const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
+
+  if (e.key === 'Escape' && state.monthMenuOpen) {
+    state.monthMenuOpen = false;
+    renderShell();
+    document.querySelector('[data-action="toggle-month-menu"]')?.focus();
+    return;
+  }
+
+  if (state.quickAdd.open && state.quickAdd.tab === 'calc' && !inTextField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (/^[0-9+\-*/]$/.test(e.key)) {
+      e.preventDefault();
+      const mapped = e.key === '*' ? '×' : e.key === '/' ? '÷' : e.key;
+      state.quickAdd.calcExpr += mapped;
+      renderQuickAddModal();
+      return;
+    }
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      state.quickAdd.calcExpr = state.quickAdd.calcExpr.slice(0, -1);
+      renderQuickAddModal();
+      return;
+    }
+    if (e.key === 'Enter' && (activeTag !== 'BUTTON' || document.activeElement?.getAttribute('data-action') === 'qa-save')) {
+      e.preventDefault();
+      saveQuickAddCalc();
+      return;
+    }
+  }
+
+  if (
+    e.key === 'n' &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !inTextField &&
+    !state.quickAdd.open &&
+    !state.showPasteModal &&
+    !state.selectedTxId
+  ) {
+    e.preventDefault();
+    openQuickAdd(document.activeElement);
+  }
+});
+
+window.addEventListener(
+  'scroll',
+  () => {
+    document.body.classList.toggle('is-scrolled', window.scrollY > 8);
+  },
+  { passive: true }
+);
+
+window.addEventListener('popstate', () => {
+  state.route = getRouteFromLocation();
+  state.currentMonthKey = getMonthFromLocation();
+  state.reviewTab = getReviewTabFromLocation();
+  state.monthMenuOpen = false;
+  renderShell();
+});
+
+// Boot Application
+(async () => {
+  await ledgerStore.init();
+  ledgerStore.subscribe(() => refreshSnapshot());
+  await refreshSnapshot();
+  startSyncLifecycle();
+  startDailyReminderLoop();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+})();

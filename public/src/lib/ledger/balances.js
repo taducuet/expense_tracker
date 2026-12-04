@@ -1,0 +1,231 @@
+/**
+ * Pure deterministic ledger selectors for wallet balances, Số dư discrepancies,
+ * monthly cashflow, budget alerts (80% / 100%), and Month-over-Month comparisons.
+ *
+ * INVARIANT: Pending and ignored notification_records NEVER affect approvedBalance
+ * or income/expense reports. Only user-approved `transactions` do.
+ */
+
+/**
+ * Return 'YYYY-MM' in Asia/Ho_Chi_Minh (+07:00) for an ISO timestamp.
+ * @param {string} isoString
+ * @returns {string}
+ */
+export function toMonthKey(isoString) {
+  if (!isoString) return '';
+  const m = String(isoString).match(/^(\d{4}-\d{2})/);
+  if (m) return m[1];
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${mo}`;
+}
+
+/**
+ * Return 'YYYY-MM-DD' date key for grouping transactions or rollover records.
+ * @param {string} isoString
+ * @returns {string}
+ */
+export function toDateKey(isoString) {
+  if (!isoString) return '';
+  const m = String(isoString).match(/^(\d{4}-\d{2}-\d{2})/);
+  if (m) return m[1];
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Return previous month key 'YYYY-MM'.
+ * @param {string} monthKey
+ * @returns {string}
+ */
+export function getPreviousMonthKey(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (m === 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+/**
+ * Compute per-wallet approved balance vs latest bank-reported Số dư.
+ * @param {Array<object>} wallets
+ * @param {Array<object>} transactions - Approved ledger entries ONLY
+ * @param {Array<object>} notificationRecords
+ */
+export function computeWalletSummaries(wallets, transactions = [], notificationRecords = []) {
+  const deltaByWallet = new Map();
+  for (const w of wallets) {
+    deltaByWallet.set(w.id, 0);
+  }
+
+  for (const tx of transactions) {
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (tx.type === 'income') {
+      deltaByWallet.set(tx.walletId, (deltaByWallet.get(tx.walletId) || 0) + amt);
+    } else if (tx.type === 'expense') {
+      deltaByWallet.set(tx.walletId, (deltaByWallet.get(tx.walletId) || 0) - amt);
+    } else if (tx.type === 'transfer') {
+      deltaByWallet.set(tx.walletId, (deltaByWallet.get(tx.walletId) || 0) - amt);
+      if (tx.toWalletId) {
+        deltaByWallet.set(tx.toWalletId, (deltaByWallet.get(tx.toWalletId) || 0) + amt);
+      }
+    }
+  }
+
+  const pendingCounts = new Map();
+  for (const rec of notificationRecords) {
+    if (rec.status === 'pending' && rec.walletId) {
+      pendingCounts.set(rec.walletId, (pendingCounts.get(rec.walletId) || 0) + 1);
+    }
+  }
+
+  return wallets
+    .filter((w) => !w.isArchived)
+    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+    .map((w) => {
+      const approvedBalance = Math.round(Number(w.openingBalance) || 0) + (deltaByWallet.get(w.id) || 0);
+      const hasBankBalance = w.latestBankBalance !== null && w.latestBankBalance !== undefined;
+      const bankDiscrepancy = hasBankBalance ? Math.round(w.latestBankBalance) - approvedBalance : null;
+      return {
+        ...w,
+        approvedBalance,
+        bankDiscrepancy,
+        pendingCount: pendingCounts.get(w.id) || 0,
+      };
+    });
+}
+
+/**
+ * Compute monthly income, expense, net cashflow (strictly excluding transfers), and category breakdown.
+ * @param {Array<object>} transactions
+ * @param {string} monthKey
+ */
+export function computeCashflowSummary(transactions = [], monthKey) {
+  let income = 0;
+  let expense = 0;
+  const byCategory = new Map();
+  const byDay = new Map();
+
+  for (const tx of transactions) {
+    if (toMonthKey(tx.occurredAt) !== monthKey) continue;
+    if (tx.type === 'transfer') continue;
+
+    const amt = Math.round(Number(tx.amount) || 0);
+    const day = Number(toDateKey(tx.occurredAt).slice(8, 10)) || 1;
+    const dayBucket = byDay.get(day) || { day, income: 0, expense: 0 };
+
+    if (tx.type === 'income') {
+      income += amt;
+      dayBucket.income += amt;
+    } else if (tx.type === 'expense') {
+      expense += amt;
+      dayBucket.expense += amt;
+      const catId = tx.categoryId || 'cat_other_exp';
+      byCategory.set(catId, (byCategory.get(catId) || 0) + amt);
+    }
+    byDay.set(day, dayBucket);
+  }
+
+  return {
+    monthKey,
+    income,
+    expense,
+    net: income - expense,
+    savingsRate: income > 0 ? Math.round(((income - expense) / income) * 100) : 0,
+    byCategory,
+    byDay,
+  };
+}
+
+/**
+ * Compute monthly budget progress and 80%/100% alert status.
+ */
+export function computeBudgetProgress(budgets = [], transactions = [], categories = [], monthKey) {
+  const cashflow = computeCashflowSummary(transactions, monthKey);
+  const activeBudgets = new Map();
+
+  // 'default' budgets apply unless overridden by a month-specific budget
+  for (const b of budgets) {
+    if (b.monthKey === 'default') {
+      activeBudgets.set(b.categoryId || '__overall__', b);
+    }
+  }
+  for (const b of budgets) {
+    if (b.monthKey === monthKey) {
+      activeBudgets.set(b.categoryId || '__overall__', b);
+    }
+  }
+
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  const results = [];
+
+  for (const b of activeBudgets.values()) {
+    const spent = b.categoryId ? (cashflow.byCategory.get(b.categoryId) || 0) : cashflow.expense;
+    const limit = Math.round(Number(b.limitAmount) || 0);
+    const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
+    const status = pct >= 100 ? 'exceeded' : pct >= 80 ? 'warning' : 'ok';
+    results.push({
+      ...b,
+      category: b.categoryId ? catMap.get(b.categoryId) || null : null,
+      spent,
+      remaining: limit - spent,
+      pct,
+      status,
+    });
+  }
+
+  return results.sort((a, b) => (a.categoryId === null ? -1 : b.categoryId === null ? 1 : b.pct - a.pct));
+}
+
+/**
+ * Compute Month-over-Month cumulative spending pace and per-category deltas.
+ */
+export function computeMonthOverMonth(transactions = [], categories = [], currentMonthKey) {
+  const prevMonthKey = getPreviousMonthKey(currentMonthKey);
+  const current = computeCashflowSummary(transactions, currentMonthKey);
+  const previous = computeCashflowSummary(transactions, prevMonthKey);
+
+  // Build cumulative 1..31 curves
+  const paceSeries = [];
+  let cumCurr = 0;
+  let cumPrev = 0;
+  for (let d = 1; d <= 31; d++) {
+    cumCurr += current.byDay.get(d)?.expense || 0;
+    cumPrev += previous.byDay.get(d)?.expense || 0;
+    paceSeries.push({ day: d, currentCum: cumCurr, previousCum: cumPrev });
+  }
+
+  const expenseCats = categories.filter((c) => c.type === 'expense');
+  const categoryDeltas = [];
+  for (const cat of expenseCats) {
+    const currAmt = current.byCategory.get(cat.id) || 0;
+    const prevAmt = previous.byCategory.get(cat.id) || 0;
+    if (currAmt === 0 && prevAmt === 0) continue;
+    const diff = currAmt - prevAmt;
+    const pctDelta = prevAmt > 0 ? Math.round((diff / prevAmt) * 100) : currAmt > 0 ? 100 : 0;
+    categoryDeltas.push({
+      category: cat,
+      currentAmount: currAmt,
+      previousAmount: prevAmt,
+      diff,
+      pctDelta,
+    });
+  }
+  categoryDeltas.sort((a, b) => b.currentAmount - a.currentAmount);
+
+  const totalDiff = current.expense - previous.expense;
+  const totalPctDelta =
+    previous.expense > 0 ? Math.round((totalDiff / previous.expense) * 100) : current.expense > 0 ? 100 : 0;
+
+  return {
+    currentMonthKey,
+    prevMonthKey,
+    currentTotal: current.expense,
+    previousTotal: previous.expense,
+    totalDiff,
+    totalPctDelta,
+    paceSeries,
+    categoryDeltas,
+  };
+}
