@@ -44,6 +44,7 @@ export function renderWalletActionSheet(state) {
     snapshot,
     showAddWallet = false,
     editingOpeningWalletId = null,
+    walletMenuId = null,
     selectedWalletIcon = '',
     showAddCategory = false,
     selectedCatIcon = 'tag',
@@ -51,6 +52,66 @@ export function renderWalletActionSheet(state) {
     editingCategoryId = null,
   } = state;
   const lang = snapshot.settings.language || 'vi';
+  const hideBalances = Boolean(snapshot.settings?.hideBalances);
+
+  if (walletMenuId) {
+    const walletSummary = computeWalletSummaries(
+      snapshot.wallets,
+      snapshot.transactions,
+      snapshot.notificationRecords
+    ).find((w) => w.id === walletMenuId);
+    if (!walletSummary) return '';
+
+    const statusBadge =
+      walletSummary.bankDiscrepancy === null
+        ? `<span class="badge badge-muted">${escapeHtml(t(lang, 'walletNoBankSync'))}</span>`
+        : walletSummary.bankDiscrepancy === 0
+          ? `<span class="badge badge-income">${icon('check', 13)}<span>${escapeHtml(t(lang, 'walletMatched'))}</span></span>`
+          : `<span class="badge badge-warning tabular">${escapeHtml(
+              t(lang, 'walletMismatch', {
+                diff: formatVndPrivacy(walletSummary.bankDiscrepancy, lang, hideBalances, { signed: true }),
+              })
+            )}</span>`;
+
+    return `
+      <div class="sheet-body">
+        <div class="sheet-drag-handle" aria-hidden="true"></div>
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="card-header-main" style="display:flex;align-items:center;gap:10px;min-width:0;">
+            ${renderWalletIcon(walletSummary, 34)}
+            <h2 class="card-title">${escapeHtml(walletSummary.name)}</h2>
+          </div>
+          <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+        </div>
+
+        <div class="stack" style="gap:8px;background:var(--surface-elevated);border:var(--border-card);border-radius:var(--radius-box);padding:12px 14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="text-secondary" style="font-size:0.875rem;">${escapeHtml(t(lang, 'approvedBalance'))}</span>
+            <strong class="tabular" style="font-size:1rem;">${escapeHtml(formatVndPrivacy(walletSummary.approvedBalance, lang, hideBalances))}</strong>
+          </div>
+          ${
+            walletSummary.latestBankBalance !== null && walletSummary.latestBankBalance !== undefined
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span class="text-secondary" style="font-size:0.875rem;">${escapeHtml(t(lang, 'bankReportedBalance'))}</span>
+                  <strong class="tabular" style="font-size:0.9375rem;">${escapeHtml(formatVndPrivacy(walletSummary.latestBankBalance, lang, hideBalances))}</strong>
+                </div>`
+              : ''
+          }
+          <div style="padding-top:2px;">${statusBadge}</div>
+        </div>
+
+        <div class="stack" style="gap:8px;">
+          <button type="button" class="btn btn-primary" style="width:100%;" data-action="edit-opening" data-wallet-id="${escapeHtml(walletSummary.id)}">
+            <span>${escapeHtml(t(lang, 'editOpeningBalance'))}</span>
+          </button>
+          <button type="button" class="btn btn-danger-soft" style="width:100%;" data-action="remove-wallet" data-wallet-id="${escapeHtml(walletSummary.id)}">
+            ${icon('trash', 16)}
+            <span>${escapeHtml(t(lang, 'removeWallet'))}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
 
   if (editingOpeningWalletId) {
     const wallet = snapshot.wallets.find((w) => w.id === editingOpeningWalletId);

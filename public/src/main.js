@@ -90,6 +90,7 @@ const state = {
   selectedTxId: null,
   showAddWallet: false,
   editingOpeningWalletId: null,
+  walletMenuId: null,
   walletFilterType: 'all',
   walletSearchOpen: false,
   walletSearchQuery: '',
@@ -275,9 +276,16 @@ function ensureMount() {
   });
 
   walletSheetDialog.addEventListener('close', () => {
-    if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+    if (
+      state.showAddWallet ||
+      state.editingOpeningWalletId ||
+      state.walletMenuId ||
+      state.showAddCategory ||
+      state.editingCategoryId
+    ) {
       state.showAddWallet = false;
       state.editingOpeningWalletId = null;
+      state.walletMenuId = null;
       state.showAddCategory = false;
       state.editingCategoryId = null;
       walletSheetDialog.innerHTML = '';
@@ -417,7 +425,8 @@ function applyThemeAndLang(settings) {
 function navigate(route, push = true) {
   state.route = route;
   state.monthMenuOpen = false;
-  if (route !== 'wallets') {
+  state.walletMenuId = null;
+  if (route !== 'wallets' && route !== 'overview') {
     state.showAddWallet = false;
     state.editingOpeningWalletId = null;
     state.showAddCategory = false;
@@ -445,7 +454,7 @@ function renderShell() {
   else if (state.route === 'settings') mainHtml = renderSettingsView(viewState);
 
   const mobileNavItems = [
-    { id: 'overview', label: t(lang, 'navOverview'), iconName: 'grid' },
+    { id: 'overview', label: t(lang, 'navOverview'), iconName: 'home' },
     { id: 'review', label: t(lang, 'navReview'), iconName: 'list', badge: pendingCount },
     { id: 'analytics', label: t(lang, 'navAnalytics'), iconName: 'chartBar' },
     { id: 'wallets', label: t(lang, 'navWallets'), iconName: 'wallet' },
@@ -457,10 +466,20 @@ function renderShell() {
   const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
   const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
   const showFab = state.route !== 'settings';
+  const fabIsAddWallet = state.route === 'overview' || state.route === 'wallets';
+  const renderMobileNavTab = (item) => `
+    <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
+      <span class="nav-indicator">
+        ${icon(item.iconName, 20)}
+        ${item.badge > 0 ? `<span class="nav-badge tabular">${item.badge}</span>` : ''}
+      </span>
+      <span class="nav-tab-label">${escapeHtml(item.label)}</span>
+    </a>
+  `;
   const focusSaved = captureFocusState(shellRoot);
 
   shellRoot.innerHTML = `
-    <div class="app-shell${showFab ? ' has-fab' : ''}">
+    <div class="app-shell${showFab ? ' has-fab' : ''}${state.route === 'overview' ? ' is-dashboard-hero' : ''}">
       <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
         <div class="brand-lockup" style="padding:0 12px;">
           <div class="brand-mark">${icon('wallet', 18)}</div>
@@ -527,25 +546,18 @@ function renderShell() {
 
       <nav class="bottom-nav" aria-label="Mobile Navigation">
         <div class="bottom-nav-inner">
-          ${mobileNavItems
-            .map(
-              (item) => `
-            <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
-              <span class="nav-indicator">
-                ${icon(item.iconName, 20)}
-                ${item.badge > 0 ? `<span class="nav-badge tabular">${item.badge}</span>` : ''}
-              </span>
-              <span class="nav-tab-label">${escapeHtml(item.label)}</span>
-            </a>
-          `
-            )
-            .join('')}
+          ${mobileNavItems.slice(0, 2).map(renderMobileNavTab).join('')}
+          <button type="button" class="nav-tab nav-tab--center" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
+            <span class="nav-center-plus">${icon('plus', 18)}</span>
+            <span class="nav-tab-label">${escapeHtml(t(lang, 'navQuickRecord'))}</span>
+          </button>
+          ${mobileNavItems.slice(2).map(renderMobileNavTab).join('')}
         </div>
       </nav>
 
       ${
         showFab
-          ? `<button type="button" class="m3-fab" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
+          ? `<button type="button" class="m3-fab" data-action="${fabIsAddWallet ? 'toggle-add-wallet' : 'open-quick-add'}" aria-label="${escapeHtml(fabIsAddWallet ? t(lang, 'addWallet') : t(lang, 'navAdd'))}">
               ${icon('plus', 24)}
             </button>`
           : ''
@@ -799,7 +811,11 @@ function renderWalletSheet() {
   if (!state.snapshot) return;
   ensureMount();
   const hasSheet = Boolean(
-    state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId
+    state.showAddWallet ||
+      state.editingOpeningWalletId ||
+      state.walletMenuId ||
+      state.showAddCategory ||
+      state.editingCategoryId
   );
   if (!hasSheet) {
     if (walletSheetDialog.open) walletSheetDialog.close();
@@ -811,6 +827,7 @@ function renderWalletSheet() {
   if (!html) {
     state.showAddWallet = false;
     state.editingOpeningWalletId = null;
+    state.walletMenuId = null;
     state.showAddCategory = false;
     state.editingCategoryId = null;
     if (walletSheetDialog.open) walletSheetDialog.close();
@@ -842,6 +859,7 @@ function renderWalletSheet() {
 function closeWalletSheet() {
   state.showAddWallet = false;
   state.editingOpeningWalletId = null;
+  state.walletMenuId = null;
   state.showAddCategory = false;
   state.editingCategoryId = null;
   if (walletSheetDialog?.open) walletSheetDialog.close();
@@ -1208,7 +1226,13 @@ document.addEventListener('click', async (e) => {
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
     if (state.monthMenuOpen) closeMonthMenu();
-    if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+    if (
+      state.showAddWallet ||
+      state.editingOpeningWalletId ||
+      state.walletMenuId ||
+      state.showAddCategory ||
+      state.editingCategoryId
+    ) {
       closeWalletSheet();
     }
     return;
@@ -1354,6 +1378,7 @@ document.addEventListener('click', async (e) => {
       closeWalletSheet();
     } else {
       state.editingOpeningWalletId = null;
+      state.walletMenuId = null;
       state.showAddCategory = false;
       state.editingCategoryId = null;
       lastDialogOpener = actionEl;
@@ -1392,6 +1417,7 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'go-create-wallet') {
     state.showAddWallet = true;
     state.editingOpeningWalletId = null;
+    state.walletMenuId = null;
     state.showAddCategory = false;
     state.editingCategoryId = null;
     lastDialogOpener = actionEl;
@@ -1416,9 +1442,24 @@ document.addEventListener('click', async (e) => {
       });
       (balanceInput || form.querySelector('button[type="submit"]'))?.focus();
     }
+  } else if (action === 'open-wallet-menu') {
+    const walletId = actionEl.getAttribute('data-wallet-id');
+    if (walletId) {
+      state.walletMenuId = walletId;
+      state.showAddWallet = false;
+      state.editingOpeningWalletId = null;
+      state.showAddCategory = false;
+      state.editingCategoryId = null;
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
   } else if (action === 'remove-wallet') {
     const walletId = actionEl.getAttribute('data-wallet-id');
+    const wasInMenu = Boolean(state.walletMenuId);
     const res = await ledgerStore.deleteOrArchiveWallet(walletId);
+    if (wasInMenu || state.walletMenuId) {
+      closeWalletSheet();
+    }
     if (res?.wallet) {
       showToast(t(lang, 'walletRemovedToast', { name: res.wallet.name }));
     }
@@ -1426,9 +1467,12 @@ document.addEventListener('click', async (e) => {
     const walletId = actionEl.getAttribute('data-wallet-id');
     state.editingOpeningWalletId = walletId;
     state.showAddWallet = false;
+    state.walletMenuId = null;
     state.showAddCategory = false;
     state.editingCategoryId = null;
-    lastDialogOpener = actionEl;
+    if (!walletSheetDialog?.open) {
+      lastDialogOpener = actionEl;
+    }
     renderWalletSheet();
   } else if (action === 'toggle-add-category') {
     state.showAddCategory = !state.showAddCategory;
@@ -1436,6 +1480,7 @@ document.addEventListener('click', async (e) => {
     if (state.showAddCategory) {
       state.showAddWallet = false;
       state.editingOpeningWalletId = null;
+      state.walletMenuId = null;
       lastDialogOpener = actionEl;
       renderWalletSheet();
     } else {
@@ -1467,6 +1512,7 @@ document.addEventListener('click', async (e) => {
     state.showAddCategory = false;
     state.showAddWallet = false;
     state.editingOpeningWalletId = null;
+    state.walletMenuId = null;
     if (state.editingCategoryId) {
       lastDialogOpener = actionEl;
       renderShell();
@@ -1916,6 +1962,7 @@ document.addEventListener('keydown', (e) => {
     !state.monthMenuOpen &&
     !state.showAddWallet &&
     !state.editingOpeningWalletId &&
+    !state.walletMenuId &&
     !state.showAddCategory &&
     !state.editingCategoryId
   ) {
@@ -1939,6 +1986,7 @@ window.addEventListener('popstate', () => {
   state.monthMenuOpen = false;
   state.showAddWallet = false;
   state.editingOpeningWalletId = null;
+  state.walletMenuId = null;
   state.showAddCategory = false;
   state.editingCategoryId = null;
   renderAll();
@@ -2025,7 +2073,13 @@ window.__handleAndroidBack = () => {
     closeTxDetail();
     return true;
   }
-  if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+  if (
+    state.showAddWallet ||
+    state.editingOpeningWalletId ||
+    state.walletMenuId ||
+    state.showAddCategory ||
+    state.editingCategoryId
+  ) {
     closeWalletSheet();
     return true;
   }

@@ -221,6 +221,9 @@ export const DICTIONARIES = {
     editOpeningBalanceTitle: 'Sửa số dư ban đầu',
     editCategoryTitle: 'Chỉnh sửa danh mục',
     managePermissionsBtn: 'Cài đặt quyền',
+    myAccountsTitle: 'Tài khoản của tôi',
+    navQuickRecord: 'Ghi chép',
+    walletActionsTitle: 'Tùy chọn tài khoản',
   },
 
   en: {
@@ -441,6 +444,9 @@ export const DICTIONARIES = {
     editOpeningBalanceTitle: 'Edit Opening Balance',
     editCategoryTitle: 'Edit Category',
     managePermissionsBtn: 'Manage Permissions',
+    myAccountsTitle: 'My Accounts',
+    navQuickRecord: 'Record',
+    walletActionsTitle: 'Account Options',
   },
 };
 
