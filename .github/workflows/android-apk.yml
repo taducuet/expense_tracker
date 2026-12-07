@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -28,12 +28,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests and build Debug APK
+      - name: Decode release keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/release.keystore"
+            echo "path=${{ runner.temp }}/release.keystore" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests and build signed Release APK
         working-directory: android
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew testReleaseUnitTest assembleRelease --no-daemon
 
       - name: Prepare APK artifact
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk SoThuChi-Android.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk SoThuChi-Android.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
@@ -48,6 +64,6 @@ jobs:
           tag_name: android-latest
           name: Sổ Thu Chi Android APK (Latest)
           body: |
-            Automated Android APK build with native `NotificationListenerService` for Vietnamese bank & e-wallet alerts (`BIDV SmartBanking`, `VCB Digibank`, `Techcombank`, `Cake`, `MoMo`, `Viettel Money`).
+            Signed release Android APK wrapping Sổ Thu Chi with adaptive icon + native `NotificationListenerService` for Vietnamese bank & e-wallet alerts (`BIDV SmartBanking`, `VCB Digibank`, `Techcombank`, `Cake`, `MoMo`, `Viettel Money`).
           files: SoThuChi-Android.apk
           make_latest: true
