@@ -70,7 +70,7 @@ jobs:
         with:
           tag_name: android-latest
           target_commitish: ${{ github.sha }}
-          name: Sổ Thu Chi Android APK (v1.0.1 • build #${{ github.run_number }})
+          name: "Sổ Thu Chi Android APK (v1.0.1 • build #${{ github.run_number }})"
           body: |
             Signed release Android APK built from commit `${{ github.sha }}`.
             Adaptive icon + native `NotificationListenerService` for Vietnamese bank & e-wallet alerts (`BIDV SmartBanking`, `VCB Digibank`, `Techcombank`, `Cake`, `MoMo`, `Viettel Money`).
