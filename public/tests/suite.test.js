@@ -11,6 +11,7 @@ import {
 } from '../src/lib/ledger/balances.js';
 import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../src/lib/db/seed.js';
 import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
+import { isAndroidApp, getAndroidStatus, consumeAndroidNotifications } from '../src/lib/native/android-bridge.js';
 
 const results = [];
 
@@ -367,6 +368,91 @@ await test('Real VCB Digibank & BIDV SmartBanking push notifications parse & pai
   assertEqual(r2.record.suggestedTargetWalletId, 'wallet_bidv');
   store.db?.close();
   indexedDB.deleteDatabase(pairDbName);
+});
+
+// 10. Native Android bridge detection, status parsing & on-device notification queue drain
+await test('Native AndroidLedgerBridge drains BIDV & VCB notifications into paired pending transfer', async () => {
+  const prevBridge = globalThis.window?.AndroidLedgerBridge;
+  try {
+    const queued = [
+      {
+        id: 'and_bidv_1',
+        app: 'SmartBanking',
+        title: 'SmartBanking',
+        body: [
+          'Thời gian giao dịch: 10:37 07/12/2026',
+          'Tài khoản thanh toán: 2152863578',
+          'Số tiền GD: -2,000 VND',
+          'Số dư cuối: 18,630 VND',
+          'Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. TA MINH DUC Chuyen tien-020097048812071037132026l2bt404503',
+          'Mã giao dịch: 8681HTJe-8EAPIqzrU',
+        ].join('\n'),
+      },
+      {
+        id: 'and_vcb_1',
+        app: 'VCB Digibank',
+        title: 'Thông báo VCB',
+        body: 'Số dư TK VCB 9973267521 +2,000 VND lúc 07-12-2026 10:37:13. Số dư 35,459 VND. Ref TA MINH DUC Chuyen tien#SP#020097048812071037132026l2bt404503.5389.87920.103713',
+      },
+    ];
+    let drainedOnce = false;
+    window.AndroidLedgerBridge = {
+      getStatus: () =>
+        JSON.stringify({
+          notificationAccessGranted: true,
+          postNotificationsGranted: true,
+          batteryOptimizationIgnored: true,
+          pendingCount: drainedOnce ? 0 : queued.length,
+          appVersion: '1.0.0',
+        }),
+      consumePendingNotifications: () => {
+        if (drainedOnce) return '[]';
+        drainedOnce = true;
+        return JSON.stringify(queued);
+      },
+    };
+
+    assertEqual(isAndroidApp(), true);
+    const st = getAndroidStatus();
+    assertEqual(st.isAndroid, true);
+    assertEqual(st.notificationAccessGranted, true);
+    assertEqual(st.pendingCount, 2);
+
+    const items = consumeAndroidNotifications();
+    assertEqual(items.length, 2);
+    assertEqual(consumeAndroidNotifications().length, 0);
+
+    const dbName = `iet_android_bridge_${Date.now()}`;
+    const store = new LocalLedgerStore(dbName);
+    await store.init();
+    const res1 = await store.ingestRawNotification({
+      app: items[0].app,
+      title: items[0].title,
+      body: items[0].body,
+      serverId: items[0].id,
+    });
+    const res2 = await store.ingestRawNotification({
+      app: items[1].app,
+      title: items[1].title,
+      body: items[1].body,
+      serverId: items[1].id,
+    });
+    assertEqual(res1.status, 'created');
+    assertEqual(res2.status, 'created');
+    assertEqual(res2.paired, true);
+    assertEqual(res2.record.suggestedTargetWalletId, 'wallet_bidv');
+    assertEqual(res1.record.balanceAfter, 18630);
+    assertEqual(res2.record.balanceAfter, 35459);
+
+    store.db?.close();
+    indexedDB.deleteDatabase(dbName);
+  } finally {
+    if (prevBridge === undefined) {
+      delete window.AndroidLedgerBridge;
+    } else {
+      window.AndroidLedgerBridge = prevBridge;
+    }
+  }
 });
 
 const passed = results.filter((r) => r.ok).length;

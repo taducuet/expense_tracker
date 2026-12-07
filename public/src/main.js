@@ -3,6 +3,18 @@ import { ledgerStore } from './lib/db/idb-store.js';
 import { getSyncStatus, runSyncCycle, startSyncLifecycle } from './lib/db/sync-engine.js';
 import { formatVnd } from './lib/format/vnd.js';
 import { t } from './lib/i18n/dictionaries.js';
+import {
+  consumeAndroidNotifications,
+  exportFileNative,
+  getAndroidStatus,
+  isAndroidApp,
+  openAppDetailsSettings,
+  openBatteryOptimizationSettings,
+  openNotificationAccessSettings,
+  requestPostNotificationsPermission,
+  syncSystemBarTheme,
+  triggerNativeTestAlert,
+} from './lib/native/android-bridge.js';
 import { toDateKey } from './lib/ledger/balances.js';
 import { parseBankNotification } from './lib/parsers/bank-notifications.js';
 import { parseSmartText } from './lib/parsers/smart-text.js';
@@ -159,6 +171,7 @@ function effectiveState() {
     ...state,
     snapshot,
     syncStatus: getSyncStatus(),
+    androidStatus: getAndroidStatus(),
   };
 }
 
@@ -326,6 +339,9 @@ function applyThemeAndLang(settings) {
   if (metaTheme) {
     const surfaceColor = getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-surface').trim();
     if (surfaceColor) metaTheme.setAttribute('content', surfaceColor);
+  }
+  if (isAndroidApp()) {
+    syncSystemBarTheme(theme);
   }
 }
 
@@ -736,6 +752,9 @@ async function saveQuickAddCalc() {
 }
 
 function downloadFile(filename, content, mimeType) {
+  if (isAndroidApp() && exportFileNative(filename, content, mimeType)) {
+    return;
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -743,6 +762,36 @@ function downloadFile(filename, content, mimeType) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+let androidDrainInFlight = false;
+
+async function drainAndroidNotifications() {
+  if (!isAndroidApp() || androidDrainInFlight) return 0;
+  androidDrainInFlight = true;
+  try {
+    const items = consumeAndroidNotifications();
+    if (items.length === 0) return 0;
+    const createdRecords = [];
+    for (const item of items) {
+      const res = await ledgerStore.ingestRawNotification({
+        app: item.app || '',
+        title: item.title || '',
+        body: item.body || '',
+        serverId: item.id || null,
+      });
+      if (res.status === 'created' && res.record) {
+        createdRecords.push(res.record);
+      }
+    }
+    if (createdRecords.length > 0) {
+      await refreshSnapshot();
+      await notifyBalanceFluctuations(createdRecords);
+    }
+    return createdRecords.length;
+  } finally {
+    androidDrainInFlight = false;
+  }
 }
 
 const notifiedRecordIds = new Set();
@@ -772,7 +821,7 @@ async function notifyBalanceFluctuations(records) {
     durationMs: 6500,
   });
 
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  if (!isAndroidApp() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     const title =
       fresh.length === 1
         ? `${walletName} ${signedAmt}`
@@ -1108,6 +1157,16 @@ document.addEventListener('click', async (e) => {
     await ledgerStore.postRecurringForMonth(actionEl.getAttribute('data-rule-id'), state.currentMonthKey);
   } else if (action === 'simulate-bidv') {
     await simulateBidvAndMomo();
+  } else if (action === 'android-open-notif-access') {
+    openNotificationAccessSettings();
+  } else if (action === 'android-open-app-details') {
+    openAppDetailsSettings();
+  } else if (action === 'android-request-post-notif') {
+    requestPostNotificationsPermission();
+  } else if (action === 'android-open-battery-opt') {
+    openBatteryOptimizationSettings();
+  } else if (action === 'android-test-native-alert') {
+    triggerNativeTestAlert();
   } else if (action === 'enable-push') {
     if ('Notification' in window) {
       const perm = await Notification.requestPermission();
@@ -1511,12 +1570,9 @@ document.addEventListener('focusin', (e) => {
   });
 });
 
-async function handleIncomingShareParams() {
-  const params = new URLSearchParams(window.location.search);
-  const shareText = params.get('shareText');
-  const shareTitle = params.get('shareTitle');
+async function ingestSharedText(shareTitle, shareText) {
   const combined = [shareTitle, shareText].filter(Boolean).join('\n').trim();
-  if (!combined) return;
+  if (!combined) return 0;
 
   const chunks = splitPasteMessages(combined);
   const createdRecords = [];
@@ -1535,7 +1591,66 @@ async function handleIncomingShareParams() {
   if (createdRecords.length > 0) {
     await notifyBalanceFluctuations(createdRecords);
   }
+  return createdRecords.length;
 }
+
+async function handleIncomingShareParams() {
+  const params = new URLSearchParams(window.location.search);
+  const shareText = params.get('shareText');
+  const shareTitle = params.get('shareTitle');
+  if (!shareText && !shareTitle) return;
+  await ingestSharedText(shareTitle, shareText);
+}
+
+window.__onAndroidNotificationsAvailable = () => {
+  drainAndroidNotifications();
+};
+
+window.__onAndroidResume = () => {
+  renderShell();
+  drainAndroidNotifications();
+};
+
+window.__navigateFromAndroid = (route) => {
+  if (route === 'review') state.reviewTab = 'pending';
+  navigate(route || 'review', false);
+  drainAndroidNotifications();
+};
+
+window.__ingestSharedTextFromAndroid = (title, text) => {
+  ingestSharedText(title, text);
+};
+
+window.__handleAndroidBack = () => {
+  if (state.quickAdd.open) {
+    closeQuickAdd();
+    return true;
+  }
+  if (state.showPasteModal) {
+    closePasteModal();
+    return true;
+  }
+  if (state.selectedTxId) {
+    closeTxDetail();
+    return true;
+  }
+  if (state.monthMenuOpen) {
+    state.monthMenuOpen = false;
+    renderShell();
+    return true;
+  }
+  if (state.route !== 'overview') {
+    navigate('overview', false);
+    return true;
+  }
+  return false;
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    drainAndroidNotifications();
+  }
+});
 
 // Boot Application
 (async () => {
@@ -1548,10 +1663,11 @@ async function handleIncomingShareParams() {
     }
   });
   await refreshSnapshot();
+  await drainAndroidNotifications();
   await handleIncomingShareParams();
   startSyncLifecycle();
   startDailyReminderLoop();
-  if ('serviceWorker' in navigator) {
+  if (!isAndroidApp() && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch((error) => {
       console.warn('Service worker registration failed:', error);
     });

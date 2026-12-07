@@ -6,6 +6,7 @@
  */
 
 import { ledgerStore } from './idb-store.js';
+import { isAndroidApp } from '../native/android-bridge.js';
 
 let syncInFlight = false;
 let pollTimer = null;
@@ -23,6 +24,23 @@ export function getSyncStatus() {
 }
 
 export async function pullServerNotifications() {
+  if (isAndroidApp()) {
+    if (syncStatus.webhookMode !== 'android_native') {
+      syncStatus = {
+        ...syncStatus,
+        webhookMode: 'android_native',
+        cloudConfigured: false,
+        lastPullError: null,
+      };
+      ledgerStore.notify({ type: 'sync_status', syncStatus });
+    }
+    return {
+      pulled: 0,
+      createdRecords: [],
+      mode: 'android_native',
+      cloudConfigured: false,
+    };
+  }
   if (typeof fetch === 'undefined' || !navigator.onLine) {
     return {
       pulled: 0,

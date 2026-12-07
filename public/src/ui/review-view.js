@@ -12,6 +12,7 @@ export function renderReviewView(state) {
     reviewDrafts = {},
     inlineCashText = '',
     inlineCashError = '',
+    androidStatus,
   } = state;
   const lang = snapshot.settings.language || 'vi';
   const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
@@ -33,6 +34,25 @@ export function renderReviewView(state) {
   }
 
   return `
+    ${
+      androidStatus?.isAndroid && !androidStatus.notificationAccessGranted
+        ? `
+      <div class="alert-banner" data-role="android-permission-banner" role="status">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+          <div class="tx-icon" style="background:var(--badge-warning-solid-bg);color:var(--badge-warning-solid-fg);">${icon('bell', 20)}</div>
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:0.9375rem;">${escapeHtml(t(lang, 'androidNotifAccessBannerTitle'))}</div>
+            <div class="text-secondary" style="font-size:0.8125rem;">${escapeHtml(t(lang, 'androidNotifAccessBannerSub'))}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" data-action="android-open-notif-access">${escapeHtml(t(lang, 'androidOpenNotifAccessBtn'))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="android-open-app-details">${escapeHtml(t(lang, 'androidRestrictedSettingsBtn'))}</button>
+        </div>
+      </div>`
+        : ''
+    }
+
     <section class="card">
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <div>

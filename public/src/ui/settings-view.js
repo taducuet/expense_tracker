@@ -3,14 +3,21 @@ import { escapeHtml } from './dom.js';
 import { icon } from './icons.js';
 
 export function renderSettingsView(state) {
-  const { snapshot, syncStatus } = state;
+  const { snapshot, syncStatus, androidStatus } = state;
   const lang = snapshot.settings.language || 'vi';
   const settings = snapshot.settings;
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app.vercel.app';
   const learnedRules = snapshot.rules.filter((r) => r.source === 'user_learned' || r.source === 'ai_cached');
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
+  const isAndroid = Boolean(androidStatus?.isAndroid);
 
-  const notifPermission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  const notifPermission = isAndroid
+    ? androidStatus.postNotificationsGranted
+      ? 'granted'
+      : 'denied'
+    : typeof Notification !== 'undefined'
+      ? Notification.permission
+      : 'unsupported';
   const notifBadgeClass =
     notifPermission === 'granted'
       ? 'badge-income'
@@ -91,53 +98,114 @@ export function renderSettingsView(state) {
           </div>
         </form>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-          <button type="button" class="btn btn-secondary btn-sm" data-action="enable-push">${icon('bell', 15)} ${escapeHtml(t(lang, 'enablePushBtn'))}</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="test-push">${escapeHtml(t(lang, 'testPushBtn'))}</button>
+          ${
+            isAndroid
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-action="android-request-post-notif">${icon('bell', 15)} ${escapeHtml(t(lang, 'androidEnablePostNotifBtn'))}</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" data-action="enable-push">${icon('bell', 15)} ${escapeHtml(t(lang, 'enablePushBtn'))}</button>
+                 <button type="button" class="btn btn-ghost btn-sm" data-action="test-push">${escapeHtml(t(lang, 'testPushBtn'))}</button>`
+          }
         </div>
       </section>
     </div>
 
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h2 class="card-title">${escapeHtml(t(lang, 'macrodroidSection'))}</h2>
-            <span class="badge ${webhookBadgeClass}" data-role="webhook-status">${escapeHtml(webhookBadgeText)}</span>
+    ${
+      isAndroid
+        ? `
+      <section class="card" data-role="android-listener-card">
+        <div class="card-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 class="card-title">${escapeHtml(t(lang, 'androidListenerSection'))}</h2>
+              <span class="badge badge-income" data-role="android-native-badge">${escapeHtml(t(lang, 'androidNativeBadge'))}</span>
+            </div>
+            <p class="text-muted" style="margin:4px 0 0;font-size:13px;">${escapeHtml(t(lang, 'androidListenerDesc'))}</p>
           </div>
-          <p class="text-muted" style="margin:4px 0 0;font-size:13px;">${escapeHtml(t(lang, 'macrodroidDesc'))}</p>
+          <button type="button" class="btn btn-primary btn-sm" data-action="android-test-native-alert">
+            ${icon('inbox', 16)}
+            <span>${escapeHtml(t(lang, 'androidTestAlertBtn'))}</span>
+          </button>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" data-action="simulate-bidv">
-          ${icon('inbox', 16)}
-          <span>${escapeHtml(t(lang, 'simulateBidvBtn'))}</span>
-        </button>
-      </div>
 
-      ${
-        webhookMode === 'memory'
-          ? `<div class="alert-banner" style="margin:8px 0 12px;font-size:0.8125rem;">${escapeHtml(t(lang, 'webhookStatusMemoryHint'))}</div>`
-          : ''
-      }
-
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:10px;">
-        <div>
-          <div class="text-muted" style="font-size:12px;font-weight:700;margin-bottom:6px;">1. Webhook URL (POST)</div>
-          <div class="code-block">${escapeHtml(origin)}/api/ingest/notification</div>
-          <div class="text-muted" style="font-size:12px;font-weight:700;margin:10px 0 6px;">2. Header</div>
-          <div class="code-block">Authorization: Bearer ${escapeHtml(settings.webhookSecret || 'iet-s23-local-secret')}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;">
+          <span class="badge ${androidStatus.notificationAccessGranted ? 'badge-income' : 'badge-expense'}" data-role="android-notif-access-status">
+            ${escapeHtml(t(lang, androidStatus.notificationAccessGranted ? 'androidNotifAccessOn' : 'androidNotifAccessOff'))}
+          </span>
+          <span class="badge ${androidStatus.postNotificationsGranted ? 'badge-income' : 'badge-warning'}" data-role="android-post-notif-status">
+            ${escapeHtml(t(lang, androidStatus.postNotificationsGranted ? 'androidPostNotifOn' : 'androidPostNotifOff'))}
+          </span>
+          <span class="badge ${androidStatus.batteryOptimizationIgnored ? 'badge-income' : 'badge-warning'}" data-role="android-battery-status">
+            ${escapeHtml(t(lang, androidStatus.batteryOptimizationIgnored ? 'androidBatteryOk' : 'androidBatteryNeedsOpt'))}
+          </span>
         </div>
-        <div>
-          <div class="text-muted" style="font-size:12px;font-weight:700;margin-bottom:6px;">3. MacroDroid HTTP POST Body (JSON)</div>
-          <div class="code-block">${escapeHtml(macroDroidPayload)}</div>
-          <div class="text-muted" style="font-size:12px;margin-top:6px;">
-            ${
-              lang === 'vi'
-                ? 'Trigger trên Samsung S23+: Notification Received + SMS Received từ SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Ngoài ra có thể bấm Chia sẻ thông báo -> Sổ Thu Chi.'
-                : 'Trigger on Samsung S23+: Notification Received + SMS Received from SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Or Share notification text -> LedgerVND.'
-            }
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <button type="button" class="btn ${androidStatus.notificationAccessGranted ? 'btn-secondary' : 'btn-primary'} btn-sm" data-action="android-open-notif-access">
+            ${escapeHtml(t(lang, 'androidOpenNotifAccessBtn'))}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="android-open-app-details">
+            ${escapeHtml(t(lang, 'androidRestrictedSettingsBtn'))}
+          </button>
+          ${
+            !androidStatus.postNotificationsGranted
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-action="android-request-post-notif">${escapeHtml(t(lang, 'androidEnablePostNotifBtn'))}</button>`
+              : ''
+          }
+          ${
+            !androidStatus.batteryOptimizationIgnored
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-action="android-open-battery-opt">${escapeHtml(t(lang, 'androidBatteryBtn'))}</button>`
+              : ''
+          }
+        </div>
+
+        <div class="alert-banner" style="font-size:0.8125rem;margin-top:4px;">
+          ${escapeHtml(t(lang, 'androidRestrictedSettingsHint'))}
+        </div>
+      </section>
+    `
+        : `
+      <section class="card" data-role="macrodroid-card">
+        <div class="card-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 class="card-title">${escapeHtml(t(lang, 'macrodroidSection'))}</h2>
+              <span class="badge ${webhookBadgeClass}" data-role="webhook-status">${escapeHtml(webhookBadgeText)}</span>
+            </div>
+            <p class="text-muted" style="margin:4px 0 0;font-size:13px;">${escapeHtml(t(lang, 'macrodroidDesc'))}</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="simulate-bidv">
+            ${icon('inbox', 16)}
+            <span>${escapeHtml(t(lang, 'simulateBidvBtn'))}</span>
+          </button>
+        </div>
+
+        ${
+          webhookMode === 'memory'
+            ? `<div class="alert-banner" style="margin:8px 0 12px;font-size:0.8125rem;">${escapeHtml(t(lang, 'webhookStatusMemoryHint'))}</div>`
+            : ''
+        }
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:10px;">
+          <div>
+            <div class="text-muted" style="font-size:12px;font-weight:700;margin-bottom:6px;">1. Webhook URL (POST)</div>
+            <div class="code-block">${escapeHtml(origin)}/api/ingest/notification</div>
+            <div class="text-muted" style="font-size:12px;font-weight:700;margin:10px 0 6px;">2. Header</div>
+            <div class="code-block">Authorization: Bearer ${escapeHtml(settings.webhookSecret || 'iet-s23-local-secret')}</div>
+          </div>
+          <div>
+            <div class="text-muted" style="font-size:12px;font-weight:700;margin-bottom:6px;">3. MacroDroid HTTP POST Body (JSON)</div>
+            <div class="code-block">${escapeHtml(macroDroidPayload)}</div>
+            <div class="text-muted" style="font-size:12px;margin-top:6px;">
+              ${
+                lang === 'vi'
+                  ? 'Trigger trên Samsung S23+: Notification Received + SMS Received từ SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Ngoài ra có thể bấm Chia sẻ thông báo -> Sổ Thu Chi.'
+                  : 'Trigger on Samsung S23+: Notification Received + SMS Received from SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Or Share notification text -> LedgerVND.'
+              }
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+    `
+    }
 
     <div class="grid-2">
       <section class="card">
