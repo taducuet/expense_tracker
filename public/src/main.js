@@ -25,9 +25,10 @@ import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/e
 import { icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
-import { renderPasteModal, renderReviewView } from './ui/review-view.js';
+import { renderPasteModal, renderReviewCatChipInner, renderReviewPickerSheet, renderReviewView } from './ui/review-view.js';
 import { renderDataActionSheet, renderSettingsView } from './ui/settings-view.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
+import { learnCategorization, normalizeVietnamese, smartCategorize } from './utils/smartCategorizer.js';
 
 const ROUTE_PATHS = {
   overview: '/',
@@ -83,12 +84,15 @@ const state = {
   reviewTab: getReviewTabFromLocation(),
   expandedRawIds: new Set(),
   reviewDrafts: {},
+  reviewPicker: null,
   inlineCashText: '',
   inlineCashError: '',
   pasteDraft: '',
   pasteError: '',
   pendingDelete: null,
   selectedTxId: null,
+  planTab: 'budgets',
+  categoryFilterType: 'expense',
   showAddWallet: false,
   editingOpeningWalletId: null,
   walletMenuId: null,
@@ -101,6 +105,12 @@ const state = {
   selectedCatIcon: 'tag',
   selectedCatColor: '#0EA5E9',
   editingCategoryId: null,
+  showBudgetSheet: false,
+  editingBudgetId: null,
+  budgetSheetCategoryId: '',
+  showRecurringSheet: false,
+  editingRecurringId: null,
+  recurringSheetType: 'expense',
   selectedCalendarDate: null,
   showCalendarHistory: false,
   showPasteModal: false,
@@ -124,6 +134,34 @@ const state = {
     smartText: '',
   },
 };
+
+function hasOpenWalletSheet() {
+  return Boolean(
+    state.showAddWallet ||
+      state.editingOpeningWalletId ||
+      state.walletMenuId ||
+      state.showAddCategory ||
+      state.editingCategoryId ||
+      state.showBudgetSheet ||
+      state.showRecurringSheet ||
+      state.reviewPicker
+  );
+}
+
+function resetWalletSheetFlags() {
+  state.showAddWallet = false;
+  state.editingOpeningWalletId = null;
+  state.walletMenuId = null;
+  state.showAddCategory = false;
+  state.editingCategoryId = null;
+  state.showBudgetSheet = false;
+  state.editingBudgetId = null;
+  state.budgetSheetCategoryId = '';
+  state.showRecurringSheet = false;
+  state.editingRecurringId = null;
+  state.recurringSheetType = 'expense';
+  state.reviewPicker = null;
+}
 
 function syncVisualViewport() {
   const vv = window.visualViewport;
@@ -288,18 +326,8 @@ function ensureMount() {
   });
 
   walletSheetDialog.addEventListener('close', () => {
-    if (
-      state.showAddWallet ||
-      state.editingOpeningWalletId ||
-      state.walletMenuId ||
-      state.showAddCategory ||
-      state.editingCategoryId
-    ) {
-      state.showAddWallet = false;
-      state.editingOpeningWalletId = null;
-      state.walletMenuId = null;
-      state.showAddCategory = false;
-      state.editingCategoryId = null;
+    if (hasOpenWalletSheet()) {
+      resetWalletSheetFlags();
       walletSheetDialog.innerHTML = '';
       renderShell();
       restoreOpenerFocus();
@@ -454,13 +482,21 @@ function navigate(route, push = true) {
   state.route = route;
   state.monthMenuOpen = false;
   state.walletMenuId = null;
+  state.reviewPicker = null;
   state.dataSheetMode = null;
   state.dataActionError = '';
   if (route !== 'wallets' && route !== 'overview') {
-    state.showAddWallet = false;
-    state.editingOpeningWalletId = null;
-    state.showAddCategory = false;
-    state.editingCategoryId = null;
+    resetWalletSheetFlags();
+  } else {
+    state.showBudgetSheet = false;
+    state.editingBudgetId = null;
+    state.budgetSheetCategoryId = '';
+    state.showRecurringSheet = false;
+    state.editingRecurringId = null;
+    if (route === 'wallets') {
+      state.showAddWallet = false;
+      state.editingOpeningWalletId = null;
+    }
   }
   syncUrl(push);
   renderAll();
@@ -646,6 +682,14 @@ function renderTxDetailModal() {
           ${wallet ? `<span class="tx-wallet-mini">${renderWalletIcon(wallet, 15)}<span>${escapeHtml(wallet.name)}</span></span>` : ''}
           ${toWallet ? `<span>→</span><span class="tx-wallet-mini">${renderWalletIcon(toWallet, 15)}<span>${escapeHtml(toWallet.name)}</span></span>` : ''}
         </div>
+        ${
+          (tx.rawBody || tx.rawNote) && String(tx.rawBody || tx.rawNote).trim() !== String(tx.note || '').trim()
+            ? `<div class="tx-raw-note-box">
+                <div style="font-weight:600;margin-bottom:2px;">${escapeHtml(t(lang, 'reviewBankRawLabel'))}</div>
+                <div>${escapeHtml(tx.rawBody || tx.rawNote)}</div>
+              </div>`
+            : ''
+        }
       </div>
 
       ${
@@ -829,26 +873,17 @@ function closeMonthMenu() {
 function renderWalletSheet() {
   if (!state.snapshot) return;
   ensureMount();
-  const hasSheet = Boolean(
-    state.showAddWallet ||
-      state.editingOpeningWalletId ||
-      state.walletMenuId ||
-      state.showAddCategory ||
-      state.editingCategoryId
-  );
-  if (!hasSheet) {
+  if (!hasOpenWalletSheet()) {
     if (walletSheetDialog.open) walletSheetDialog.close();
     walletSheetDialog.innerHTML = '';
     return;
   }
 
-  const html = renderWalletActionSheet(effectiveState());
+  const html = state.reviewPicker
+    ? renderReviewPickerSheet(effectiveState())
+    : renderWalletActionSheet(effectiveState());
   if (!html) {
-    state.showAddWallet = false;
-    state.editingOpeningWalletId = null;
-    state.walletMenuId = null;
-    state.showAddCategory = false;
-    state.editingCategoryId = null;
+    resetWalletSheetFlags();
     if (walletSheetDialog.open) walletSheetDialog.close();
     walletSheetDialog.innerHTML = '';
     return;
@@ -876,15 +911,169 @@ function renderWalletSheet() {
 }
 
 function closeWalletSheet() {
-  state.showAddWallet = false;
-  state.editingOpeningWalletId = null;
-  state.walletMenuId = null;
-  state.showAddCategory = false;
-  state.editingCategoryId = null;
+  resetWalletSheetFlags();
   if (walletSheetDialog?.open) walletSheetDialog.close();
   if (walletSheetDialog) walletSheetDialog.innerHTML = '';
   renderShell();
   restoreOpenerFocus();
+}
+
+function resolveReviewContext(rec, overrideDraft = null) {
+  const categories = state.snapshot?.categories || [];
+  const wallets = state.snapshot?.wallets || [];
+  const idbRules = state.snapshot?.categoryRules || [];
+  const txType = rec.direction === 'in' ? 'income' : 'expense';
+  const compatibleCats = categories.filter((c) => c.type === txType);
+  const otherWallets = wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
+  const draft = overrideDraft || state.reviewDrafts[rec.id] || {};
+  const activeMode = draft.mode || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+  const noteValue = draft.note ?? '';
+  const rawSourceText = rec.cleanNote || rec.rawNote || rec.rawBody || '';
+
+  let targetValue = draft.targetValue ?? '';
+  let autoMatched = false;
+
+  if (!targetValue) {
+    if (activeMode === 'transfer') {
+      targetValue =
+        rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+          ? `wallet:${rec.suggestedTargetWalletId}`
+          : otherWallets[0]
+            ? `wallet:${otherWallets[0].id}`
+            : '';
+    } else {
+      const smartRes = smartCategorize({
+        note: noteValue,
+        rawText: rawSourceText,
+        type: txType,
+        categories,
+        idbRules,
+      });
+      const defaultCatId =
+        smartRes.matched && smartRes.categoryId
+          ? smartRes.categoryId
+          : rec.suggestedCategoryId && compatibleCats.some((c) => c.id === rec.suggestedCategoryId)
+            ? rec.suggestedCategoryId
+            : smartRes.categoryId || compatibleCats[0]?.id || '';
+      targetValue = defaultCatId ? `cat:${defaultCatId}` : '';
+      autoMatched = Boolean(smartRes.matched);
+    }
+  } else if (activeMode === 'category') {
+    autoMatched = Boolean(draft.autoMatched && !draft.manualCategoryOverride);
+  }
+
+  return {
+    txType,
+    activeMode,
+    noteValue,
+    targetValue,
+    autoMatched,
+    manualCategoryOverride: Boolean(draft.manualCategoryOverride),
+  };
+}
+
+function patchReviewCardFromInput(card, rec, nextNote) {
+  if (!rec || !state.snapshot) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const prev = state.reviewDrafts[rec.id] || {};
+  const ctx = resolveReviewContext(rec, { ...prev, note: nextNote });
+  const draft = {
+    ...prev,
+    mode: ctx.activeMode,
+    note: nextNote,
+    targetValue: prev.targetValue || ctx.targetValue,
+    manualCategoryOverride: Boolean(prev.manualCategoryOverride),
+    autoMatched: prev.autoMatched,
+  };
+
+  if (ctx.activeMode === 'category' && !draft.manualCategoryOverride) {
+    const smartRes = smartCategorize({
+      note: nextNote,
+      rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+      type: ctx.txType,
+      categories: state.snapshot.categories,
+      idbRules: state.snapshot.categoryRules || [],
+    });
+    if (smartRes.categoryId) {
+      draft.targetValue = `cat:${smartRes.categoryId}`;
+    }
+    draft.autoMatched = Boolean(smartRes.matched);
+  }
+
+  state.reviewDrafts[rec.id] = draft;
+
+  if (!card) return;
+  const normNote = normalizeVietnamese(nextNote);
+  card.querySelectorAll('.review-quick-tag').forEach((btn) => {
+    const tag = btn.getAttribute('data-tag') || '';
+    btn.classList.toggle('active', Boolean(normNote && normNote === normalizeVietnamese(tag)));
+  });
+
+  if (ctx.activeMode === 'category') {
+    const chip = card.querySelector('[data-role="review-cat-chip"]');
+    if (chip) {
+      const catId = draft.targetValue?.startsWith('cat:') ? draft.targetValue.slice(4) : '';
+      const selectedCat = state.snapshot.categories.find((c) => c.id === catId) || null;
+      const isAuto = Boolean(draft.autoMatched && !draft.manualCategoryOverride);
+      chip.setAttribute('data-auto', isAuto ? 'true' : 'false');
+      chip.innerHTML = renderReviewCatChipInner({
+        lang,
+        activeMode: 'category',
+        selectedCat,
+        selectedTargetWallet: null,
+        isAutoMatched: isAuto,
+      });
+    }
+  }
+}
+
+async function approveReviewRecord(id, card = null) {
+  const rec = state.snapshot?.notificationRecords.find((r) => r.id === id);
+  if (!rec) return null;
+  const lang = state.snapshot?.settings?.language || 'vi';
+  const noteInput = card?.querySelector('[data-field="note"]');
+  const draft = state.reviewDrafts[id] || {};
+  const userNote = noteInput ? noteInput.value : draft.note ?? '';
+  const ctx = resolveReviewContext(rec, { ...draft, note: userNote });
+
+  const overrides = { note: userNote };
+  if (ctx.activeMode === 'transfer') {
+    overrides.asTransfer = true;
+    if (ctx.targetValue.startsWith('wallet:')) overrides.toWalletId = ctx.targetValue.slice(7);
+  } else {
+    overrides.asTransfer = false;
+    if (ctx.targetValue.startsWith('cat:')) {
+      overrides.categoryId = ctx.targetValue.slice(4);
+    }
+  }
+
+  delete state.reviewDrafts[id];
+  if (state.reviewPicker?.recordId === id) {
+    closeWalletSheet();
+  }
+
+  const tx = await ledgerStore.approveNotificationRecord(id, overrides);
+  if (tx) {
+    if (ctx.activeMode !== 'transfer' && overrides.categoryId) {
+      learnCategorization({
+        note: userNote,
+        rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+        categoryId: overrides.categoryId,
+        type: ctx.txType,
+      });
+    }
+    const cat = state.snapshot?.categories.find((c) => c.id === tx.categoryId);
+    const label =
+      tx.type === 'transfer'
+        ? t(lang, 'typeTransfer')
+        : cat
+          ? lang === 'vi'
+            ? cat.nameVi
+            : cat.nameEn
+          : t(lang, 'typeExpense');
+    showToast(t(lang, 'reviewApprovedToast', { category: label }));
+  }
+  return tx;
 }
 
 function renderDataSheet() {
@@ -1285,15 +1474,7 @@ document.addEventListener('click', async (e) => {
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
     if (state.monthMenuOpen) closeMonthMenu();
-    if (
-      state.showAddWallet ||
-      state.editingOpeningWalletId ||
-      state.walletMenuId ||
-      state.showAddCategory ||
-      state.editingCategoryId
-    ) {
-      closeWalletSheet();
-    }
+    if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
     return;
   }
@@ -1409,38 +1590,104 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'ignore-record') {
     const id = actionEl.getAttribute('data-record-id');
     delete state.reviewDrafts[id];
+    if (state.reviewPicker?.recordId === id) closeWalletSheet();
     await ledgerStore.ignoreNotificationRecord(id);
   } else if (action === 'approve-record') {
     const id = actionEl.getAttribute('data-record-id');
     const card = actionEl.closest('article[data-record-id]');
-    const draft = state.reviewDrafts[id];
-    const note = draft?.note ?? card?.querySelector('[data-field="note"]')?.value;
-    const mode = draft?.mode ?? card?.querySelector('[data-field="mode"]')?.value;
-    const selVal = draft?.targetValue ?? card?.querySelector('[data-field="categoryOrTarget"]')?.value ?? '';
-
-    const overrides = { note };
-    if (mode === 'transfer' || (!mode && selVal.startsWith('wallet:'))) {
-      overrides.asTransfer = true;
-      if (selVal.startsWith('wallet:')) overrides.toWalletId = selVal.slice(7);
-    } else if (mode === 'category') {
-      overrides.asTransfer = false;
-      if (selVal.startsWith('cat:')) overrides.categoryId = selVal.slice(4);
-    }
-    delete state.reviewDrafts[id];
-    await ledgerStore.approveNotificationRecord(id, overrides);
+    await approveReviewRecord(id, card);
   } else if (action === 'approve-all-pending') {
     state.reviewDrafts = {};
+    state.reviewPicker = null;
     await ledgerStore.approveAllPending();
+  } else if (action === 'apply-review-tag') {
+    const id = actionEl.getAttribute('data-record-id');
+    const tag = actionEl.getAttribute('data-tag') || '';
+    const card = actionEl.closest('article[data-record-id]');
+    const rec = id && state.snapshot?.notificationRecords.find((r) => r.id === id);
+    if (rec) {
+      const inputEl = card?.querySelector('[data-field="note"]');
+      if (inputEl) inputEl.value = tag;
+      patchReviewCardFromInput(card, rec, tag);
+      inputEl?.focus({ preventScroll: true });
+    }
+  } else if (action === 'open-review-mode-picker') {
+    const id = actionEl.getAttribute('data-record-id');
+    if (id) {
+      resetWalletSheetFlags();
+      state.reviewPicker = { recordId: id, kind: 'mode' };
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
+  } else if (action === 'open-review-target-picker') {
+    const id = actionEl.getAttribute('data-record-id');
+    if (id) {
+      resetWalletSheetFlags();
+      state.reviewPicker = { recordId: id, kind: 'target' };
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
+  } else if (action === 'pick-review-mode') {
+    const id = actionEl.getAttribute('data-record-id');
+    const nextMode = actionEl.getAttribute('data-mode') || 'category';
+    const rec = id && state.snapshot?.notificationRecords.find((r) => r.id === id);
+    if (rec) {
+      const prev = state.reviewDrafts[id] || {};
+      const ctx = resolveReviewContext(rec, prev);
+      let nextTarget = '';
+      let autoMatched = false;
+      if (nextMode === 'transfer') {
+        const otherWallets = state.snapshot.wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
+        const targetId =
+          rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+            ? rec.suggestedTargetWalletId
+            : otherWallets[0]?.id || '';
+        nextTarget = targetId ? `wallet:${targetId}` : '';
+      } else {
+        const smartRes = smartCategorize({
+          note: ctx.noteValue,
+          rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+          type: ctx.txType,
+          categories: state.snapshot.categories,
+          idbRules: state.snapshot.categoryRules || [],
+        });
+        const catId = smartRes.categoryId || rec.suggestedCategoryId || '';
+        nextTarget = catId ? `cat:${catId}` : '';
+        autoMatched = Boolean(smartRes.matched);
+      }
+      state.reviewDrafts[id] = {
+        ...prev,
+        mode: nextMode,
+        targetValue: nextTarget,
+        manualCategoryOverride: false,
+        autoMatched,
+      };
+      closeWalletSheet();
+    }
+  } else if (action === 'pick-review-target') {
+    const id = actionEl.getAttribute('data-record-id');
+    const nextTarget = actionEl.getAttribute('data-target') || '';
+    const rec = id && state.snapshot?.notificationRecords.find((r) => r.id === id);
+    if (rec && nextTarget) {
+      const prev = state.reviewDrafts[id] || {};
+      const nextMode = nextTarget.startsWith('wallet:') ? 'transfer' : 'category';
+      state.reviewDrafts[id] = {
+        ...prev,
+        mode: nextMode,
+        targetValue: nextTarget,
+        manualCategoryOverride: nextMode === 'category',
+        autoMatched: false,
+      };
+      closeWalletSheet();
+    }
   } else if (action === 'toggle-add-wallet') {
-    state.showAddWallet = !state.showAddWallet;
-    if (!state.showAddWallet) {
+    const nextOpen = !state.showAddWallet;
+    if (!nextOpen) {
       state.selectedWalletIcon = '';
       closeWalletSheet();
     } else {
-      state.editingOpeningWalletId = null;
-      state.walletMenuId = null;
-      state.showAddCategory = false;
-      state.editingCategoryId = null;
+      resetWalletSheetFlags();
+      state.showAddWallet = true;
       lastDialogOpener = actionEl;
       renderWalletSheet();
     }
@@ -1475,13 +1722,10 @@ document.addEventListener('click', async (e) => {
       renderWalletSheet();
     }
   } else if (action === 'go-create-wallet') {
+    resetWalletSheetFlags();
     state.showAddWallet = true;
-    state.editingOpeningWalletId = null;
-    state.walletMenuId = null;
-    state.showAddCategory = false;
-    state.editingCategoryId = null;
     lastDialogOpener = actionEl;
-    navigate('wallets');
+    navigate('overview');
     requestAnimationFrame(() => document.getElementById('add-wallet-name')?.focus());
   } else if (action === 'fill-wallet-preset') {
     const form = actionEl.closest('form');
@@ -1505,11 +1749,8 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'open-wallet-menu') {
     const walletId = actionEl.getAttribute('data-wallet-id');
     if (walletId) {
+      resetWalletSheetFlags();
       state.walletMenuId = walletId;
-      state.showAddWallet = false;
-      state.editingOpeningWalletId = null;
-      state.showAddCategory = false;
-      state.editingCategoryId = null;
       lastDialogOpener = actionEl;
       renderWalletSheet();
     }
@@ -1525,22 +1766,17 @@ document.addEventListener('click', async (e) => {
     }
   } else if (action === 'edit-opening') {
     const walletId = actionEl.getAttribute('data-wallet-id');
+    resetWalletSheetFlags();
     state.editingOpeningWalletId = walletId;
-    state.showAddWallet = false;
-    state.walletMenuId = null;
-    state.showAddCategory = false;
-    state.editingCategoryId = null;
     if (!walletSheetDialog?.open) {
       lastDialogOpener = actionEl;
     }
     renderWalletSheet();
   } else if (action === 'toggle-add-category') {
-    state.showAddCategory = !state.showAddCategory;
-    state.editingCategoryId = null;
-    if (state.showAddCategory) {
-      state.showAddWallet = false;
-      state.editingOpeningWalletId = null;
-      state.walletMenuId = null;
+    const nextOpen = !state.showAddCategory;
+    if (nextOpen) {
+      resetWalletSheetFlags();
+      state.showAddCategory = true;
       lastDialogOpener = actionEl;
       renderWalletSheet();
     } else {
@@ -1568,12 +1804,10 @@ document.addEventListener('click', async (e) => {
     }
   } else if (action === 'edit-category-icon') {
     const catId = actionEl.getAttribute('data-cat-id');
-    state.editingCategoryId = state.editingCategoryId === catId ? null : catId;
-    state.showAddCategory = false;
-    state.showAddWallet = false;
-    state.editingOpeningWalletId = null;
-    state.walletMenuId = null;
-    if (state.editingCategoryId) {
+    const nextCat = state.editingCategoryId === catId ? null : catId;
+    if (nextCat) {
+      resetWalletSheetFlags();
+      state.editingCategoryId = nextCat;
       lastDialogOpener = actionEl;
       renderShell();
       renderWalletSheet();
@@ -1600,6 +1834,88 @@ document.addEventListener('click', async (e) => {
     renderShell();
   } else if (action === 'post-recurring') {
     await ledgerStore.postRecurringForMonth(actionEl.getAttribute('data-rule-id'), state.currentMonthKey);
+  } else if (action === 'set-plan-tab') {
+    state.planTab = actionEl.getAttribute('data-tab') || 'budgets';
+    renderShell();
+  } else if (action === 'set-cat-filter') {
+    state.categoryFilterType = actionEl.getAttribute('data-type') || 'expense';
+    renderShell();
+  } else if (action === 'open-budget-sheet') {
+    resetWalletSheetFlags();
+    state.showBudgetSheet = true;
+    state.editingBudgetId = null;
+    state.budgetSheetCategoryId = '';
+    lastDialogOpener = actionEl;
+    renderWalletSheet();
+  } else if (action === 'edit-budget') {
+    const budgetId = actionEl.getAttribute('data-budget-id');
+    const budget = state.snapshot?.budgets.find((b) => b.id === budgetId);
+    if (budget) {
+      resetWalletSheetFlags();
+      state.showBudgetSheet = true;
+      state.editingBudgetId = budget.id;
+      state.budgetSheetCategoryId = budget.categoryId || '';
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
+  } else if (action === 'pick-budget-category') {
+    const catId = actionEl.getAttribute('data-cat-id') || '';
+    state.budgetSheetCategoryId = catId;
+    const form = actionEl.closest('form');
+    if (form) {
+      const hiddenCat = form.querySelector('input[name="categoryId"]');
+      if (hiddenCat) hiddenCat.value = catId;
+      form.querySelectorAll('[data-action="pick-budget-category"]').forEach((btn) => {
+        btn.classList.toggle('active', btn === actionEl);
+      });
+    } else {
+      renderWalletSheet();
+    }
+  } else if (action === 'delete-budget') {
+    const budgetId = actionEl.getAttribute('data-budget-id');
+    if (budgetId) {
+      await ledgerStore.deleteBudget(budgetId);
+      closeWalletSheet();
+      showToast(t(lang, 'settingsSavedToast'));
+    }
+  } else if (action === 'open-recurring-sheet') {
+    resetWalletSheetFlags();
+    state.showRecurringSheet = true;
+    state.editingRecurringId = null;
+    state.recurringSheetType = 'expense';
+    lastDialogOpener = actionEl;
+    renderWalletSheet();
+  } else if (action === 'edit-recurring') {
+    const ruleId = actionEl.getAttribute('data-rule-id');
+    const rule = state.snapshot?.recurringRules.find((r) => r.id === ruleId);
+    if (rule) {
+      resetWalletSheetFlags();
+      state.showRecurringSheet = true;
+      state.editingRecurringId = rule.id;
+      state.recurringSheetType = rule.type || 'expense';
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
+  } else if (action === 'pick-recurring-type') {
+    const nextType = actionEl.getAttribute('data-type') || 'expense';
+    state.recurringSheetType = nextType;
+    const form = actionEl.closest('form');
+    if (form) {
+      const hiddenType = form.querySelector('input[name="type"]');
+      if (hiddenType) hiddenType.value = nextType;
+      form.querySelectorAll('[data-action="pick-recurring-type"]').forEach((btn) => {
+        btn.classList.toggle('active', btn === actionEl);
+      });
+    } else {
+      renderWalletSheet();
+    }
+  } else if (action === 'delete-recurring') {
+    const ruleId = actionEl.getAttribute('data-rule-id');
+    if (ruleId) {
+      await ledgerStore.deleteRecurringRule(ruleId);
+      closeWalletSheet();
+      showToast(t(lang, 'settingsSavedToast'));
+    }
   } else if (action === 'simulate-bidv') {
     await simulateBidvAndMomo();
   } else if (action === 'android-open-notif-access') {
@@ -1742,16 +2058,14 @@ document.addEventListener('click', async (e) => {
       state.pasteDraft = '';
       state.pasteError = '';
       state.selectedTxId = null;
-      state.showAddWallet = false;
-      state.editingOpeningWalletId = null;
-      state.walletMenuId = null;
+      state.planTab = 'budgets';
+      state.categoryFilterType = 'expense';
+      resetWalletSheetFlags();
       state.walletFilterType = 'all';
       state.walletSearchOpen = false;
       state.walletSearchQuery = '';
       state.walletsCollapsed = false;
       state.selectedWalletIcon = '';
-      state.showAddCategory = false;
-      state.editingCategoryId = null;
       state.selectedCalendarDate = null;
       state.showCalendarHistory = false;
       state.showPasteModal = false;
@@ -1844,12 +2158,9 @@ document.addEventListener('input', (e) => {
   } else if (e.target.getAttribute('data-field') === 'note') {
     const card = e.target.closest('article[data-record-id]');
     const id = card?.getAttribute('data-record-id');
-    if (id) {
-      const existing = state.reviewDrafts[id] || {};
-      state.reviewDrafts[id] = {
-        ...existing,
-        note: e.target.value,
-      };
+    const rec = id && state.snapshot?.notificationRecords.find((r) => r.id === id);
+    if (rec) {
+      patchReviewCardFromInput(card, rec, e.target.value);
     }
   } else if (
     e.target.matches('form[data-form="add-wallet"] input[name="name"], form[data-form="quick-create-wallet"] input[name="name"]')
@@ -1866,6 +2177,11 @@ document.addEventListener('change', async (e) => {
 
   if (action === 'toggle-clear-reset-balances') {
     state.clearHistoryResetBalances = Boolean(e.target.checked);
+  } else if (action === 'toggle-recurring-active') {
+    const ruleId = e.target.getAttribute('data-rule-id');
+    if (ruleId) {
+      await ledgerStore.toggleRecurringRuleActive(ruleId, Boolean(e.target.checked));
+    }
   } else if (action === 'qa-to-wallet') {
     state.quickAdd.toWalletId = e.target.value;
     renderQuickAddModal();
@@ -1959,8 +2275,9 @@ document.addEventListener('submit', async (e) => {
       return;
     }
     if (!parsed.walletId) {
+      resetWalletSheetFlags();
       state.showAddWallet = true;
-      navigate('wallets');
+      navigate('overview');
       showToast(t(lang, 'needWalletForQuickAdd'));
       return;
     }
@@ -2065,13 +2382,14 @@ document.addEventListener('submit', async (e) => {
       form.querySelector('[data-currency-input="true"]')?.focus();
       return;
     }
+    const budgetId = String(fd.get('budgetId') || '') || null;
     await ledgerStore.saveBudget({
+      id: budgetId,
       monthKey: 'default',
       categoryId: String(fd.get('categoryId') || '') || null,
       limitAmount,
     });
-    form.reset();
-    resetCurrencyInputsInForm(form);
+    closeWalletSheet();
     showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'add-recurring') {
     const firstActiveWallet = state.snapshot.wallets.find((w) => !w.isArchived)?.id || '';
@@ -2082,15 +2400,16 @@ document.addEventListener('submit', async (e) => {
       form.querySelector('[data-currency-input="true"]')?.focus();
       return;
     }
+    const ruleId = String(fd.get('ruleId') || '') || null;
     await ledgerStore.saveRecurringRule({
+      id: ruleId,
       title: String(fd.get('title') || ''),
       amount,
       type: String(fd.get('type') || 'expense'),
       walletId: selectedWalletId,
       dayOfMonth: Number(fd.get('dayOfMonth') || 1),
     });
-    form.reset();
-    resetCurrencyInputsInForm(form);
+    closeWalletSheet();
     showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'save-reminder') {
     await ledgerStore.updateSettings({
@@ -2108,8 +2427,23 @@ document.addEventListener('submit', async (e) => {
   }
 });
 
-// Keyboard shortcuts: 'N' to open Quick Add, Escape to close month menu
-document.addEventListener('keydown', (e) => {
+// Keyboard shortcuts: Enter on review note approves, 'N' opens Quick Add, Escape closes month menu
+document.addEventListener('keydown', async (e) => {
+  if (
+    e.key === 'Enter' &&
+    !e.isComposing &&
+    e.keyCode !== 229 &&
+    e.target?.matches?.('input[data-field="note"]')
+  ) {
+    const card = e.target.closest('article[data-record-id]');
+    const id = card?.getAttribute('data-record-id');
+    if (id) {
+      e.preventDefault();
+      await approveReviewRecord(id, card);
+    }
+    return;
+  }
+
   const activeTag = document.activeElement?.tagName;
   const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
 
@@ -2128,11 +2462,7 @@ document.addEventListener('keydown', (e) => {
     !state.showPasteModal &&
     !state.selectedTxId &&
     !state.monthMenuOpen &&
-    !state.showAddWallet &&
-    !state.editingOpeningWalletId &&
-    !state.walletMenuId &&
-    !state.showAddCategory &&
-    !state.editingCategoryId &&
+    !hasOpenWalletSheet() &&
     !state.dataSheetMode
   ) {
     e.preventDefault();
@@ -2153,11 +2483,7 @@ window.addEventListener('popstate', () => {
   state.currentMonthKey = getMonthFromLocation();
   state.reviewTab = getReviewTabFromLocation();
   state.monthMenuOpen = false;
-  state.showAddWallet = false;
-  state.editingOpeningWalletId = null;
-  state.walletMenuId = null;
-  state.showAddCategory = false;
-  state.editingCategoryId = null;
+  resetWalletSheetFlags();
   state.dataSheetMode = null;
   state.dataActionError = '';
   renderAll();
@@ -2244,13 +2570,7 @@ window.__handleAndroidBack = () => {
     closeTxDetail();
     return true;
   }
-  if (
-    state.showAddWallet ||
-    state.editingOpeningWalletId ||
-    state.walletMenuId ||
-    state.showAddCategory ||
-    state.editingCategoryId
-  ) {
+  if (hasOpenWalletSheet()) {
     closeWalletSheet();
     return true;
   }

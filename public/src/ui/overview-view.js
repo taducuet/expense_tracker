@@ -252,6 +252,10 @@ export function renderOverviewView(state) {
               `
                 )
                 .join('')}
+              <button type="button" class="dash-add-wallet-btn" data-action="toggle-add-wallet">
+                ${icon('plus', 14)}
+                <span>${escapeHtml(t(lang, 'addWallet'))}</span>
+              </button>
             </div>`
     }
 
@@ -286,9 +290,9 @@ export function renderOverviewView(state) {
                 )}</div>
               </div>
             </div>
-            <a href="/wallets" class="dash-alert-cta dash-alert-cta--danger" data-nav="wallets">
+            <button type="button" class="dash-alert-cta dash-alert-cta--danger" data-action="edit-opening" data-wallet-id="${escapeHtml(mismatchedWallets[0].id)}">
               ${escapeHtml(t(lang, 'shortFixAction'))}
-            </a>
+            </button>
           </div>`
         : ''
     }

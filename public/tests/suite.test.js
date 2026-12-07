@@ -20,6 +20,14 @@ import {
   computeQuickAmountSuggestions,
   computeCaretPosition,
 } from '../src/ui/currency-input.js';
+import {
+  cleanBankMemo,
+  clearLearnedKeywords,
+  getQuickNoteTags,
+  learnCategorization,
+  loadLearnedKeywords,
+  smartCategorize,
+} from '../src/utils/smartCategorizer.js';
 
 const results = [];
 
@@ -584,6 +592,102 @@ await test('LocalLedgerStore.clearHistory & resetAllData persistence semantics',
 
   store.db?.close();
   reloadedStore.db?.close();
+  indexedDB.deleteDatabase(dbName);
+});
+
+// 14. Smart Auto-Category, Vietnamese normalization, Quick Tags & Auto-Learn
+await test('smartCategorizer matches VN diacritics, learns merchants, cleans SMS, and builds quick tags', () => {
+  clearLearnedKeywords();
+
+  assertEqual(
+    cleanBankMemo('Số dư cuối: 17,193,723 VND Nội dung giao dịch: SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien'),
+    'MSCBVNVX. TA MINH DUC Chuyen tien'
+  );
+
+  // Expense & income diacritic-insensitive matches + "be" boundary check against "benh vien"
+  assertEqual(smartCategorize({ note: 'ăn tối', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_food');
+  assertEqual(smartCategorize({ note: 'an toi com tam', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_food');
+  assertEqual(smartCategorize({ note: 'đổ xăng', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_transport');
+  assertEqual(smartCategorize({ note: 'mua đồ shopee', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_shopping');
+  assertEqual(smartCategorize({ note: 'đóng tiền nước tháng 12', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_bills');
+  assertEqual(smartCategorize({ note: 'wifi viettel', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_bills');
+  assertEqual(smartCategorize({ note: 'khám bệnh viện', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_health');
+  assertEqual(smartCategorize({ note: 'chơi bi a', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_entertainment');
+  assertEqual(smartCategorize({ note: 'biếu mẹ', type: 'expense', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_family');
+  assertEqual(smartCategorize({ note: 'lương tháng 12', type: 'income', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_salary');
+  assertEqual(smartCategorize({ note: 'hoàn tiền thẻ', type: 'income', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_interest');
+
+  // Auto-learn note & merchant counterparty into localStorage
+  learnCategorization({
+    note: 'Cắt tóc',
+    rawText: 'SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien',
+    categoryId: 'cat_entertainment',
+    type: 'expense',
+  });
+  const learnedMap = loadLearnedKeywords();
+  assert(Boolean(learnedMap['expense:cat toc']), 'Note should be persisted to learnedKeywords');
+  assertEqual(
+    smartCategorize({
+      note: '',
+      rawText: 'Nội dung giao dịch: SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien',
+      type: 'expense',
+      categories: DEFAULT_CATEGORIES,
+    }).categoryId,
+    'cat_entertainment',
+    'Second SMS from learned merchant should auto-categorize'
+  );
+
+  const tags = getQuickNoteTags({
+    type: 'expense',
+    occurredAt: '2026-12-07T19:45:00+07:00',
+    transactions: [
+      { type: 'expense', note: 'Trà đá' },
+      { type: 'expense', note: 'Trà đá' },
+      { type: 'expense', note: 'Số dư cuối: 17,193,723 VND Nội dung' },
+    ],
+    lang: 'vi',
+  });
+  assert(tags.includes('Ăn tối') && tags.includes('Trà đá'), 'Quick tags should include time-of-day and frequent clean note');
+  assert(!tags.some((tag) => tag.includes('17,193,723')), 'Quick tags must ignore bank boilerplate notes');
+
+  clearLearnedKeywords();
+});
+
+// 15. Bank notification rawNote/rawBody preservation & budget/recurring CRUD helpers
+await test('IDB preserves rawNote/rawBody on approval and supports budget/recurring edit & delete', async () => {
+  const dbName = `iet_plan_review_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.addWallet({ id: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 17218723 });
+
+  const rawSms =
+    'Tài khoản thanh toán: 2152863578\nSố tiền GD: -25,000 VND\nSố dư cuối: 17,193,723 VND\nNội dung giao dịch: SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien';
+  const ing = await store.ingestRawNotification({ app: 'BIDV', body: rawSms });
+  assertEqual(ing.status, 'created');
+  const approvedTx = await store.approveNotificationRecord(ing.record.id, {
+    asTransfer: false,
+    categoryId: 'cat_food',
+    note: 'ăn tối',
+  });
+  assertEqual(approvedTx.note, 'ăn tối');
+  assertEqual(approvedTx.categoryId, 'cat_food');
+  assertEqual(approvedTx.rawBody, rawSms);
+  assert(approvedTx.rawNote.includes('TA MINH DUC'), 'rawNote should retain bank SMS memo');
+
+  const budget = await store.saveBudget({ monthKey: 'default', categoryId: 'cat_food', limitAmount: 4000000 });
+  const rule = await store.saveRecurringRule({ title: 'Tiền trọ', amount: 3500000, walletId: 'wallet_bidv', dayOfMonth: 31 });
+  assertEqual(rule.dayOfMonth, 31);
+  await store.toggleRecurringRuleActive(rule.id, false);
+  let snap = await store.getSnapshot();
+  assertEqual(snap.recurringRules.find((r) => r.id === rule.id)?.isActive, false);
+
+  await store.deleteBudget(budget.id);
+  await store.deleteRecurringRule(rule.id);
+  snap = await store.getSnapshot();
+  assert(!snap.budgets.some((b) => b.id === budget.id), 'Budget should be deleted');
+  assert(!snap.recurringRules.some((r) => r.id === rule.id), 'Recurring rule should be deleted');
+
+  store.db?.close();
   indexedDB.deleteDatabase(dbName);
 });
 

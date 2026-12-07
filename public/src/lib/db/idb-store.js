@@ -14,6 +14,7 @@ import { parseBankNotification } from '../parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
 import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
 import { computeWalletSummaries } from '../ledger/balances.js';
+import { cleanBankMemo } from '../../utils/smartCategorizer.js';
 
 function normalizeWalletName(str) {
   return String(str || '')
@@ -554,6 +555,11 @@ export class LocalLedgerStore {
     if (!record || record.status === 'approved') return null;
 
     const asTransfer = overrides.asTransfer !== undefined ? overrides.asTransfer : record.isSuggestedTransfer;
+    const rawNote = record.rawNote || record.cleanNote || '';
+    const rawBody = record.rawBody || '';
+    const fallbackNote = cleanBankMemo(record.cleanNote || rawNote || rawBody) || record.cleanNote || '';
+    const trimmedOverride = overrides.note !== undefined ? String(overrides.note).trim() : '';
+    const resolvedNote = trimmedOverride || fallbackNote;
     let tx;
 
     if (asTransfer) {
@@ -571,7 +577,9 @@ export class LocalLedgerStore {
         walletId: fromWalletId,
         toWalletId,
         categoryId: null,
-        note: overrides.note !== undefined ? overrides.note : record.cleanNote,
+        note: resolvedNote,
+        rawNote,
+        rawBody,
         occurredAt: overrides.occurredAt || record.occurredAt,
         source: 'notification_approved',
         classificationState: 'none',
@@ -581,7 +589,6 @@ export class LocalLedgerStore {
     } else {
       const txType = overrides.type || (record.direction === 'in' ? 'income' : 'expense');
       const categoryId = overrides.categoryId || record.suggestedCategoryId;
-      const note = overrides.note !== undefined ? overrides.note : record.cleanNote;
 
       tx = {
         id: generateId('tx'),
@@ -590,7 +597,9 @@ export class LocalLedgerStore {
         walletId: overrides.walletId || record.walletId,
         toWalletId: null,
         categoryId,
-        note,
+        note: resolvedNote,
+        rawNote,
+        rawBody,
         occurredAt: overrides.occurredAt || record.occurredAt,
         source: 'notification_approved',
         classificationState:
@@ -601,8 +610,8 @@ export class LocalLedgerStore {
         createdAt: new Date().toISOString(),
       };
 
-      if (overrides.categoryId && overrides.categoryId !== record.suggestedCategoryId) {
-        await this.upsertLearnedRule(note, overrides.categoryId, txType);
+      if (overrides.categoryId && (trimmedOverride || overrides.categoryId !== record.suggestedCategoryId)) {
+        await this.upsertLearnedRule(resolvedNote, overrides.categoryId, txType);
       }
     }
 
@@ -801,6 +810,13 @@ export class LocalLedgerStore {
     return budget;
   }
 
+  async deleteBudget(budgetId) {
+    if (!budgetId) return false;
+    await this.remove('budgets', budgetId);
+    this.notify({ type: 'budgets' });
+    return true;
+  }
+
   async saveRecurringRule(rule) {
     const next = {
       id: rule.id || generateId('rec'),
@@ -809,7 +825,7 @@ export class LocalLedgerStore {
       amount: Math.round(Number(rule.amount) || 0),
       walletId: rule.walletId || 'wallet_bidv',
       categoryId: rule.categoryId || 'cat_bills',
-      dayOfMonth: Number(rule.dayOfMonth) || 1,
+      dayOfMonth: Math.min(Math.max(Math.round(Number(rule.dayOfMonth) || 1), 1), 31),
       autoPost: Boolean(rule.autoPost),
       lastPostedMonth: rule.lastPostedMonth || null,
       isActive: rule.isActive !== false,
@@ -819,10 +835,29 @@ export class LocalLedgerStore {
     return next;
   }
 
+  async toggleRecurringRuleActive(ruleId, isActive) {
+    const rule = await this.getById('recurring_rules', ruleId);
+    if (!rule) return null;
+    const next = { ...rule, isActive: Boolean(isActive) };
+    await this.put('recurring_rules', next);
+    this.notify({ type: 'recurring' });
+    return next;
+  }
+
+  async deleteRecurringRule(ruleId) {
+    if (!ruleId) return false;
+    await this.remove('recurring_rules', ruleId);
+    this.notify({ type: 'recurring' });
+    return true;
+  }
+
   async postRecurringForMonth(ruleId, monthKey) {
     const rule = await this.getById('recurring_rules', ruleId);
     if (!rule) return null;
-    const day = String(Math.min(Math.max(rule.dayOfMonth || 1, 1), 28)).padStart(2, '0');
+    const [yearStr, monthStr] = String(monthKey || '').split('-');
+    const daysInMonth =
+      yearStr && monthStr ? new Date(Number(yearStr), Number(monthStr), 0).getDate() || 28 : 28;
+    const day = String(Math.min(Math.max(Number(rule.dayOfMonth) || 1, 1), daysInMonth)).padStart(2, '0');
     const occurredAt = `${monthKey}-${day}T09:00:00+07:00`;
     const tx = await this.addManualTransaction({
       type: rule.type,
@@ -1032,6 +1067,7 @@ export class LocalLedgerStore {
 
     if (typeof localStorage !== 'undefined') {
       try {
+        localStorage.removeItem('learnedKeywords');
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const key = localStorage.key(i);
           if (key && key.startsWith('iet_')) {

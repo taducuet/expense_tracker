@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'iet-pwa-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v14`;
+const CACHE_NAME = `${CACHE_PREFIX}v15`;
 const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
 const APP_ASSETS = new Set([
   '/styles/tokens.css',
@@ -32,6 +32,7 @@ const APP_ASSETS = new Set([
   '/src/ui/review-view.js',
   '/src/ui/settings-view.js',
   '/src/ui/wallets-plan-view.js',
+  '/src/utils/smartCategorizer.js',
 ]);
 
 self.addEventListener('install', (event) => {

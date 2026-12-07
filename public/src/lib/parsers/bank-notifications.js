@@ -46,7 +46,15 @@ export function toVietnamIso(dateStr, timeStr = '00:00') {
  */
 export function cleanBankNote(rawNote) {
   if (!rawNote) return '';
-  let s = String(rawNote).trim();
+  let s = String(rawNote).replace(/\r?\n+/g, ' ').trim();
+  const ndMatch = s.match(/(?:Nội\s*dung|Noi\s*dung)(?:\s*(?:giao\s*dịch|giao\s*dich))?\s*:?\s*(.+)$/i);
+  if (ndMatch && ndMatch[1]) {
+    s = ndMatch[1].trim();
+  }
+  s = s.replace(
+    /^(?:Số\s*dư|So\s*du|SD)(?:\s*(?:cuối|cuoi|khả\s*dụng|kha\s*dung|ví|vi))?\s*:?\s*[\d.,]+\s*(?:VND|vnđ|đ)?\.?\s*/i,
+    ''
+  );
   s = s.replace(/^MB-TKThe\s+[A-Z0-9]+_/i, '');
   s = s.replace(/^SMB-TkThe\s*:?\s*[A-Z0-9*]+\s*,?\s*/i, '');
   s = s.replace(/^MBVCB\.\d+\.\d+\./i, '');
@@ -56,7 +64,7 @@ export function cleanBankNote(rawNote) {
   s = s.replace(/-\d{12,}[A-Za-z0-9]*$/g, '');
   s = s.replace(/\s*-\s*CT$/i, '');
   s = s.replace(/\.\s*ND\s+[A-Z\s]{3,40}\s+(?=Chuyen tien)/i, ' - ');
-  s = s.replace(/\s{2,}/g, ' ').replace(/^[.\-:\s]+|[.\-:\s]+$/g, '');
+  s = s.replace(/\s{2,}/g, ' ').replace(/^[.\-:,;\s]+|[.\-:,;\s]+$/g, '');
   return s || String(rawNote).trim();
 }
 
