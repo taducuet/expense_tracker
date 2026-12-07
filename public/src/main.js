@@ -465,12 +465,10 @@ function renderShell() {
   ];
   const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
   const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
-  const showFab = state.route !== 'settings';
-  const fabIsAddWallet = state.route === 'overview' || state.route === 'wallets';
   const renderMobileNavTab = (item) => `
     <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
       <span class="nav-indicator">
-        ${icon(item.iconName, 20)}
+        ${icon(item.iconName, 19)}
         ${item.badge > 0 ? `<span class="nav-badge tabular">${item.badge}</span>` : ''}
       </span>
       <span class="nav-tab-label">${escapeHtml(item.label)}</span>
@@ -479,7 +477,7 @@ function renderShell() {
   const focusSaved = captureFocusState(shellRoot);
 
   shellRoot.innerHTML = `
-    <div class="app-shell${showFab ? ' has-fab' : ''}${state.route === 'overview' ? ' is-dashboard-hero' : ''}">
+    <div class="app-shell${state.route === 'overview' ? ' is-dashboard-hero' : ''}">
       <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
         <div class="brand-lockup" style="padding:0 12px;">
           <div class="brand-mark">${icon('wallet', 18)}</div>
@@ -533,7 +531,7 @@ function renderShell() {
                 ${icon(viewState.snapshot.settings.theme === 'dark' ? 'sun' : 'moon', 18)}
               </button>
               <a href="${escapeHtml(buildHref('settings'))}" class="top-gear-btn ${state.route === 'settings' ? 'active' : ''}" data-nav="settings" aria-label="${escapeHtml(t(lang, 'navSettings'))}" ${state.route === 'settings' ? 'aria-current="page"' : ''}>
-                ${icon('gear', 20)}
+                ${icon('gear', 18)}
               </a>
             </div>
           </div>
@@ -548,20 +546,11 @@ function renderShell() {
         <div class="bottom-nav-inner">
           ${mobileNavItems.slice(0, 2).map(renderMobileNavTab).join('')}
           <button type="button" class="nav-tab nav-tab--center" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
-            <span class="nav-center-plus">${icon('plus', 18)}</span>
-            <span class="nav-tab-label">${escapeHtml(t(lang, 'navQuickRecord'))}</span>
+            <span class="nav-center-plus">${icon('plus', 20)}</span>
           </button>
           ${mobileNavItems.slice(2).map(renderMobileNavTab).join('')}
         </div>
       </nav>
-
-      ${
-        showFab
-          ? `<button type="button" class="m3-fab" data-action="${fabIsAddWallet ? 'toggle-add-wallet' : 'open-quick-add'}" aria-label="${escapeHtml(fabIsAddWallet ? t(lang, 'addWallet') : t(lang, 'navAdd'))}">
-              ${icon('plus', 24)}
-            </button>`
-          : ''
-      }
     </div>
   `;
 

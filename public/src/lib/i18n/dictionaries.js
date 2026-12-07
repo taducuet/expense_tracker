@@ -224,6 +224,10 @@ export const DICTIONARIES = {
     myAccountsTitle: 'Tài khoản của tôi',
     navQuickRecord: 'Ghi chép',
     walletActionsTitle: 'Tùy chọn tài khoản',
+    shortReviewAction: 'Duyệt',
+    shortFixAction: 'Sửa',
+    spentLabel: 'Đã chi',
+    pendingAlertsSubShort: 'Kiểm tra và hạch toán vào sổ',
   },
 
   en: {
@@ -447,6 +451,10 @@ export const DICTIONARIES = {
     myAccountsTitle: 'My Accounts',
     navQuickRecord: 'Record',
     walletActionsTitle: 'Account Options',
+    shortReviewAction: 'Review',
+    shortFixAction: 'Fix',
+    spentLabel: 'Spent',
+    pendingAlertsSubShort: 'Review and post to ledger',
   },
 };
 
