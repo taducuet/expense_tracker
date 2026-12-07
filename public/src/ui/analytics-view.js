@@ -94,27 +94,18 @@ export function renderAnalyticsView(state) {
   }
 
   return `
-    <div class="month-bar">
-      <div class="month-switcher">
-        <button type="button" data-action="prev-month" aria-label="Previous month">${icon('chevronLeft', 18)}</button>
-        <span class="month-label">${escapeHtml(formatMonthLabel(currentMonthKey, lang))}</span>
-        <button type="button" data-action="next-month" aria-label="Next month">${icon('chevronRight', 18)}</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button type="button" class="privacy-eye-btn" data-action="toggle-hide-balances" aria-pressed="${hideBalances ? 'true' : 'false'}" aria-label="${escapeHtml(t(lang, 'toggleHideBalance'))}">
-          ${icon(hideBalances ? 'eyeOff' : 'eye', 18)}
-        </button>
-        <span class="badge badge-muted">${escapeHtml(t(lang, 'analyticsTitle'))}</span>
-      </div>
-    </div>
-
     <section class="card cal-card">
-      <div class="card-header" style="margin-bottom:10px;">
-        <div style="display:flex;align-items:center;gap:8px;">
+      <div class="card-header" style="margin-bottom:4px;">
+        <div class="card-header-main" style="display:flex;align-items:center;gap:8px;min-width:0;">
           <span class="cat-badge-icon" style="width:32px;height:32px;background:var(--accent-primary-soft);color:var(--accent-primary);">${icon('calendar', 17)}</span>
-          <h2 class="card-title">${escapeHtml(t(lang, 'calendarTitle'))}</h2>
+          <h1 class="card-title">${escapeHtml(t(lang, 'calendarTitle'))}</h1>
         </div>
-        <span class="badge badge-muted tabular">${cal.monthTransactions.length} ${lang === 'vi' ? 'GD' : 'tx'}</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="badge badge-muted tabular">${cal.monthTransactions.length} ${lang === 'vi' ? 'GD' : 'tx'}</span>
+          <button type="button" class="privacy-eye-btn" data-action="toggle-hide-balances" aria-pressed="${hideBalances ? 'true' : 'false'}" aria-label="${escapeHtml(t(lang, 'toggleHideBalance'))}">
+            ${icon(hideBalances ? 'eyeOff' : 'eye', 18)}
+          </button>
+        </div>
       </div>
 
       <div class="cal-summary-strip">
@@ -167,7 +158,7 @@ export function renderAnalyticsView(state) {
         selectedCell
           ? `<div class="cal-day-panel">
               <div class="cal-day-panel-head">
-                <div>
+                <div style="min-width:0;">
                   <strong style="font-size:0.9375rem;">${escapeHtml(formatDateHeading(selectedCell.dateKey, lang))}</strong>
                   <div class="text-muted tabular" style="font-size:0.75rem;margin-top:2px;">
                     <span class="text-income">+${escapeHtml(formatVndPrivacy(selectedCell.income, lang, hideBalances))}</span>
@@ -175,8 +166,8 @@ export function renderAnalyticsView(state) {
                     <span class="text-expense">-${escapeHtml(formatVndPrivacy(selectedCell.expense, lang, hideBalances))}</span>
                   </div>
                 </div>
-                <button type="button" class="icon-btn" style="min-width:32px;min-height:32px;padding:0;" data-action="clear-cal-day" aria-label="${escapeHtml(t(lang, 'close'))}">
-                  ${icon('x', 16)}
+                <button type="button" class="icon-btn" style="padding:0;" data-action="clear-cal-day" aria-label="${escapeHtml(t(lang, 'close'))}">
+                  ${icon('x', 18)}
                 </button>
               </div>
               ${
@@ -223,23 +214,25 @@ export function renderAnalyticsView(state) {
     <div class="kpi-strip">
       <div class="card">
         <div class="kpi-label">${escapeHtml(t(lang, 'monthlyIncome'))}</div>
-        <div class="tabular text-income" style="font-size:1.25rem;font-weight:800;margin-top:4px;">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</div>
+        <div class="tabular text-income" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</div>
       </div>
       <div class="card">
         <div class="kpi-label">${escapeHtml(t(lang, 'monthlyExpense'))}</div>
-        <div class="tabular text-expense" style="font-size:1.25rem;font-weight:800;margin-top:4px;">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</div>
+        <div class="tabular text-expense" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</div>
       </div>
       <div class="card">
-        <div class="kpi-label">${escapeHtml(t(lang, 'netCashflow'))} (${cashflow.savingsRate}%)</div>
-        <div class="tabular ${cashflow.net >= 0 ? 'text-income' : 'text-expense'}" style="font-size:1.25rem;font-weight:800;margin-top:4px;">${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}</div>
+        <div class="kpi-label">${escapeHtml(t(lang, 'netCashflow'))} <span class="tabular">(${cashflow.savingsRate}%)</span></div>
+        <div class="tabular ${cashflow.net >= 0 ? 'text-income' : 'text-expense'}" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}</div>
       </div>
     </div>
 
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">${escapeHtml(t(lang, 'dailyTrendTitle'))}</h2>
-          <div style="display:flex;gap:12px;font-size:0.875rem;font-weight:600;">
+          <div class="card-header-main">
+            <h2 class="card-title">${escapeHtml(t(lang, 'dailyTrendTitle'))}</h2>
+          </div>
+          <div style="display:flex;gap:10px;font-size:0.8125rem;font-weight:600;flex-shrink:0;">
             <span class="text-income">● ${escapeHtml(t(lang, 'typeIncome'))}</span>
             <span class="text-expense">● ${escapeHtml(t(lang, 'typeExpense'))}</span>
           </div>
@@ -249,26 +242,28 @@ export function renderAnalyticsView(state) {
 
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">${escapeHtml(t(lang, 'categoryBreakdownTitle'))}</h2>
+          <div class="card-header-main">
+            <h2 class="card-title">${escapeHtml(t(lang, 'categoryBreakdownTitle'))}</h2>
+          </div>
         </div>
         ${renderCategoryDonutChart(categoryRows, cashflow.expense, lang, hideBalances)}
       </section>
     </div>
 
     <section class="card">
-      <div class="card-header">
-        <div>
+      <div class="card-header" style="margin-bottom:4px;">
+        <div class="card-header-main">
           <h2 class="card-title">${escapeHtml(t(lang, 'momComparisonTitle'))}</h2>
-          <div class="text-muted" style="font-size:0.875rem;">
-            ${escapeHtml(formatMonthLabel(mom.currentMonthKey, lang))} vs ${escapeHtml(formatMonthLabel(mom.prevMonthKey, lang))}
-          </div>
         </div>
         <span class="badge ${mom.totalDiff <= 0 ? 'badge-income' : 'badge-expense'} tabular">
           ${mom.totalPctDelta > 0 ? '+' : ''}${mom.totalPctDelta}% (${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))})
         </span>
       </div>
+      <div class="text-muted" style="font-size:0.8125rem;margin-bottom:10px;">
+        ${escapeHtml(formatMonthLabel(mom.currentMonthKey, lang))} vs ${escapeHtml(formatMonthLabel(mom.prevMonthKey, lang))}
+      </div>
 
-      <div style="display:flex;gap:14px;font-size:0.875rem;font-weight:600;margin-bottom:8px;">
+      <div style="display:flex;gap:14px;font-size:0.8125rem;font-weight:600;margin-bottom:8px;">
         <span class="text-expense">━━ ${escapeHtml(t(lang, 'thisMonthLabel'))}</span>
         <span class="text-muted">┄┄ ${escapeHtml(t(lang, 'lastMonthLabel'))}</span>
       </div>
@@ -276,15 +271,15 @@ export function renderAnalyticsView(state) {
 
       ${
         mom.categoryDeltas.length > 0
-          ? `<div style="margin-top:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;">
+          ? `<div class="mom-delta-grid" style="margin-top:14px;">
               ${mom.categoryDeltas
                 .map((d) => {
                   const name = lang === 'vi' ? d.category.nameVi : d.category.nameEn;
                   return `
                   <div class="tx-row" style="justify-content:space-between;">
-                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
                       ${renderCategoryIcon(d.category, 32)}
-                      <div style="min-width:0;">
+                      <div style="min-width:0;flex:1;">
                         <div style="font-weight:700;font-size:0.9375rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(name)}</div>
                         <div class="text-muted tabular" style="font-size:0.8125rem;">
                           ${escapeHtml(formatVndPrivacy(d.currentAmount, lang, hideBalances))} vs ${escapeHtml(formatVndPrivacy(d.previousAmount, lang, hideBalances))}

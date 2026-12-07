@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0D1117"))
+            setBackgroundColor(Color.parseColor("#000000"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -208,7 +208,7 @@ class MainActivity : AppCompatActivity() {
 
     fun applySystemBarTheme(theme: String) {
         val isLight = theme == "light"
-        val bgColor = Color.parseColor(if (isLight) "#F8FAFC" else "#0D1117")
+        val bgColor = Color.parseColor(if (isLight) "#F5F5F7" else "#000000")
         rootContainer.setBackgroundColor(bgColor)
         @Suppress("DEPRECATION")
         window.statusBarColor = bgColor

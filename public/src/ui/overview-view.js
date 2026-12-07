@@ -78,7 +78,7 @@ export function renderOverviewView(state) {
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" data-action="android-open-notif-access">${escapeHtml(t(lang, 'androidOpenNotifAccessBtn'))}</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-action="android-open-app-details">${escapeHtml(t(lang, 'androidRestrictedSettingsBtn'))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="android-open-app-details">${escapeHtml(t(lang, 'androidRestrictedSettingsBtn'))}</button>
         </div>
       </div>`
         : ''
@@ -87,13 +87,13 @@ export function renderOverviewView(state) {
     ${
       activeWallets.length === 0
         ? `
-      <section class="card" style="border:1px solid var(--md-sys-color-outline-variant);display:flex;flex-direction:column;gap:10px;">
+      <section class="card" style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:flex-start;gap:12px;">
-          <div class="tx-icon" style="background:var(--md-sys-color-primary-container);color:var(--md-sys-color-on-primary-container);">
+          <div class="tx-icon" style="background:var(--btn-tinted-bg);color:var(--btn-tinted-fg);">
             ${icon('wallet', 20)}
           </div>
           <div style="min-width:0;flex:1;">
-            <div style="font-family:var(--font-display);font-weight:700;font-size:1rem;">${escapeHtml(t(lang, 'noWalletsTitle'))}</div>
+            <h2 class="card-title">${escapeHtml(t(lang, 'noWalletsTitle'))}</h2>
             <div class="text-secondary" style="font-size:0.875rem;margin-top:4px;">${escapeHtml(t(lang, 'noWalletsDesc'))}</div>
           </div>
         </div>
@@ -112,7 +112,7 @@ export function renderOverviewView(state) {
         <div style="font-size:0.875rem;font-weight:600;">
           ${escapeHtml(t(lang, 'syncErrorBanner', { count: snapshot.pendingSyncCount }))}
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="sync-now">${escapeHtml(t(lang, 'retrySync'))}</button>
+        <button type="button" class="btn btn-tinted btn-sm" data-action="sync-now">${escapeHtml(t(lang, 'retrySync'))}</button>
       </div>`
         : ''
     }

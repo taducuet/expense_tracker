@@ -26,7 +26,7 @@ import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewView } from './ui/review-view.js';
 import { renderSettingsView } from './ui/settings-view.js';
-import { renderWalletsPlanView } from './ui/wallets-plan-view.js';
+import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 
 const ROUTE_PATHS = {
   overview: '/',
@@ -89,6 +89,7 @@ const state = {
   pendingDelete: null,
   selectedTxId: null,
   showAddWallet: false,
+  editingOpeningWalletId: null,
   walletFilterType: 'all',
   walletSearchOpen: false,
   walletSearchQuery: '',
@@ -145,6 +146,8 @@ let shellRoot = null;
 let quickAddDialog = null;
 let pasteDialog = null;
 let txDetailDialog = null;
+let monthDialog = null;
+let walletSheetDialog = null;
 let toastRoot = null;
 let lastDialogOpener = null;
 
@@ -210,10 +213,20 @@ function ensureMount() {
   txDetailDialog.className = 'sheet-dialog';
   txDetailDialog.setAttribute('aria-labelledby', 'tx-detail-title');
 
+  monthDialog = document.createElement('dialog');
+  monthDialog.id = 'month-sheet-dialog';
+  monthDialog.className = 'sheet-dialog';
+  monthDialog.setAttribute('aria-labelledby', 'month-sheet-title');
+
+  walletSheetDialog = document.createElement('dialog');
+  walletSheetDialog.id = 'wallet-sheet-dialog';
+  walletSheetDialog.className = 'sheet-dialog';
+  walletSheetDialog.setAttribute('aria-labelledby', 'wallet-sheet-title');
+
   toastRoot = document.createElement('div');
   toastRoot.id = 'toast-root';
 
-  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, toastRoot);
+  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, monthDialog, walletSheetDialog, toastRoot);
 
   quickAddDialog.addEventListener('close', () => {
     if (state.quickAdd.open) {
@@ -247,6 +260,33 @@ function ensureMount() {
   });
   txDetailDialog.addEventListener('click', (e) => {
     if (e.target === txDetailDialog) closeTxDetail();
+  });
+
+  monthDialog.addEventListener('close', () => {
+    if (state.monthMenuOpen) {
+      state.monthMenuOpen = false;
+      monthDialog.innerHTML = '';
+      renderShell();
+      restoreOpenerFocus();
+    }
+  });
+  monthDialog.addEventListener('click', (e) => {
+    if (e.target === monthDialog) closeMonthMenu();
+  });
+
+  walletSheetDialog.addEventListener('close', () => {
+    if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+      state.showAddWallet = false;
+      state.editingOpeningWalletId = null;
+      state.showAddCategory = false;
+      state.editingCategoryId = null;
+      walletSheetDialog.innerHTML = '';
+      renderShell();
+      restoreOpenerFocus();
+    }
+  });
+  walletSheetDialog.addEventListener('click', (e) => {
+    if (e.target === walletSheetDialog) closeWalletSheet();
   });
 }
 
@@ -377,8 +417,14 @@ function applyThemeAndLang(settings) {
 function navigate(route, push = true) {
   state.route = route;
   state.monthMenuOpen = false;
+  if (route !== 'wallets') {
+    state.showAddWallet = false;
+    state.editingOpeningWalletId = null;
+    state.showAddCategory = false;
+    state.editingCategoryId = null;
+  }
   syncUrl(push);
-  renderShell();
+  renderAll();
 }
 
 function renderShell() {
@@ -410,11 +456,11 @@ function renderShell() {
   ];
   const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
   const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
-  const recentMonths = getRecentMonths(6);
+  const showFab = state.route !== 'settings';
   const focusSaved = captureFocusState(shellRoot);
 
   shellRoot.innerHTML = `
-    <div class="app-shell">
+    <div class="app-shell${showFab ? ' has-fab' : ''}">
       <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
         <div class="brand-lockup" style="padding:0 12px;">
           <div class="brand-mark">${icon('wallet', 18)}</div>
@@ -436,7 +482,7 @@ function renderShell() {
             <a href="${escapeHtml(buildHref(item.id))}" class="sidebar-item ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
               ${icon(item.iconName, 20)}
               <span>${escapeHtml(item.label)}</span>
-              ${item.badge > 0 ? `<span class="sidebar-badge">${item.badge}</span>` : ''}
+              ${item.badge > 0 ? `<span class="sidebar-badge tabular">${item.badge}</span>` : ''}
             </a>
           `
             )
@@ -446,51 +492,31 @@ function renderShell() {
 
       <div class="main-column">
         <header class="top-bar">
-          <div class="brand-wordmark">${escapeHtml(t(lang, 'appName'))}</div>
-          <div class="top-bar-route">${escapeHtml(activeRouteLabel)}</div>
-          <div class="top-actions">
-            ${
-              showMonthPill
-                ? `<div class="month-pill-wrap">
-                    <button type="button" class="month-pill-btn" data-action="toggle-month-menu" aria-expanded="${state.monthMenuOpen ? 'true' : 'false'}" aria-haspopup="dialog">
-                      <span>${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))}</span>
-                      ${icon('chevronDown', 16)}
-                    </button>
-                    ${
-                      state.monthMenuOpen
-                        ? `<div class="month-popover" role="dialog" aria-label="${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))}">
-                            <div class="month-popover-nav">
-                              <button type="button" class="icon-btn" style="min-width:36px;min-height:36px;padding:0;" data-action="prev-month" aria-label="Previous month">${icon('chevronLeft', 18)}</button>
-                              <button type="button" class="btn btn-secondary btn-sm" style="min-height:34px;padding:0 12px;" data-action="current-month">${escapeHtml(t(lang, 'jumpCurrentMonth'))}</button>
-                              <button type="button" class="icon-btn" style="min-width:36px;min-height:36px;padding:0;" data-action="next-month" aria-label="Next month">${icon('chevronRight', 18)}</button>
-                            </div>
-                            <div class="month-popover-grid">
-                              ${recentMonths
-                                .map(
-                                  (m) => `
-                                <button type="button" class="month-choice-btn ${m === state.currentMonthKey ? 'active' : ''}" data-action="pick-month" data-month="${escapeHtml(m)}">
-                                  ${escapeHtml(formatMonthLabel(m, lang))}
-                                </button>
-                              `
-                                )
-                                .join('')}
-                            </div>
-                          </div>`
-                        : ''
-                    }
-                  </div>`
-                : ''
-            }
-            <button type="button" class="icon-btn desktop-only-action" data-action="toggle-lang" aria-label="Toggle language">
-              ${icon('globe', 18)}
-              <span>${lang.toUpperCase()}</span>
-            </button>
-            <button type="button" class="icon-btn desktop-only-action" data-action="toggle-theme" aria-label="Toggle theme">
-              ${icon(viewState.snapshot.settings.theme === 'dark' ? 'sun' : 'moon', 18)}
-            </button>
-            <a href="${escapeHtml(buildHref('settings'))}" class="top-gear-btn" data-nav="settings" aria-label="${escapeHtml(t(lang, 'navSettings'))}" ${state.route === 'settings' ? 'aria-current="page"' : ''}>
-              ${icon('gear', 20)}
-            </a>
+          <div class="top-bar-inner">
+            <div class="brand-wordmark">${escapeHtml(t(lang, 'appName'))}</div>
+            <div class="top-bar-route">${escapeHtml(activeRouteLabel)}</div>
+            <div class="top-actions">
+              ${
+                showMonthPill
+                  ? `<div class="month-pill-wrap">
+                      <button type="button" class="month-pill-btn" data-action="toggle-month-menu" aria-expanded="${state.monthMenuOpen ? 'true' : 'false'}" aria-haspopup="dialog">
+                        <span>${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))}</span>
+                        ${icon('chevronDown', 16)}
+                      </button>
+                    </div>`
+                  : ''
+              }
+              <button type="button" class="icon-btn desktop-only-action" data-action="toggle-lang" aria-label="Toggle language">
+                ${icon('globe', 18)}
+                <span>${lang.toUpperCase()}</span>
+              </button>
+              <button type="button" class="icon-btn desktop-only-action" data-action="toggle-theme" aria-label="Toggle theme">
+                ${icon(viewState.snapshot.settings.theme === 'dark' ? 'sun' : 'moon', 18)}
+              </button>
+              <a href="${escapeHtml(buildHref('settings'))}" class="top-gear-btn ${state.route === 'settings' ? 'active' : ''}" data-nav="settings" aria-label="${escapeHtml(t(lang, 'navSettings'))}" ${state.route === 'settings' ? 'aria-current="page"' : ''}>
+                ${icon('gear', 20)}
+              </a>
+            </div>
           </div>
         </header>
 
@@ -500,24 +526,30 @@ function renderShell() {
       </div>
 
       <nav class="bottom-nav" aria-label="Mobile Navigation">
-        ${mobileNavItems
-          .map(
-            (item) => `
-          <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
-            <span class="nav-indicator">
-              ${icon(item.iconName, 20)}
-              ${item.badge > 0 ? `<span class="nav-badge">${item.badge}</span>` : ''}
-            </span>
-            <span class="nav-tab-label">${escapeHtml(item.label)}</span>
-          </a>
-        `
-          )
-          .join('')}
+        <div class="bottom-nav-inner">
+          ${mobileNavItems
+            .map(
+              (item) => `
+            <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
+              <span class="nav-indicator">
+                ${icon(item.iconName, 20)}
+                ${item.badge > 0 ? `<span class="nav-badge tabular">${item.badge}</span>` : ''}
+              </span>
+              <span class="nav-tab-label">${escapeHtml(item.label)}</span>
+            </a>
+          `
+            )
+            .join('')}
+        </div>
       </nav>
 
-      <button type="button" class="m3-fab" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
-        ${icon('plus', 24)}
-      </button>
+      ${
+        showFab
+          ? `<button type="button" class="m3-fab" data-action="open-quick-add" aria-label="${escapeHtml(t(lang, 'navAdd'))}">
+              ${icon('plus', 24)}
+            </button>`
+          : ''
+      }
     </div>
   `;
 
@@ -566,7 +598,9 @@ function renderTxDetailModal() {
     <div class="sheet-body">
       <div class="sheet-drag-handle" aria-hidden="true"></div>
       <div class="card-header" style="margin-bottom:0;">
-        <h2 id="tx-detail-title" class="card-title">${escapeHtml(t(lang, 'txDetailTitle'))}</h2>
+        <div class="card-header-main">
+          <h2 id="tx-detail-title" class="card-title">${escapeHtml(t(lang, 'txDetailTitle'))}</h2>
+        </div>
         <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
       </div>
 
@@ -576,7 +610,7 @@ function renderTxDetailModal() {
           <div class="calc-value tabular ${amtClass}" style="text-align:left;">${amtPrefix}${escapeHtml(formatVnd(tx.amount, lang))}</div>
         </div>
         <div style="font-weight:600;font-size:0.9375rem;">${escapeHtml(tx.note || catLabel)}</div>
-        <div class="text-muted" style="font-size:0.75rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div class="text-muted tabular" style="font-size:0.75rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span>${escapeHtml(formatDateHeading(toDateKey(tx.occurredAt), lang))} • ${escapeHtml(formatTimeShort(tx.occurredAt))}</span>
           ${wallet ? `<span class="tx-wallet-mini">${renderWalletIcon(wallet, 15)}<span>${escapeHtml(wallet.name)}</span></span>` : ''}
           ${toWallet ? `<span>→</span><span class="tx-wallet-mini">${renderWalletIcon(toWallet, 15)}<span>${escapeHtml(toWallet.name)}</span></span>` : ''}
@@ -700,8 +734,125 @@ function renderPasteModalDialog() {
   }
 }
 
+function renderMonthSheet() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.monthMenuOpen) {
+    if (monthDialog.open) monthDialog.close();
+    monthDialog.innerHTML = '';
+    return;
+  }
+
+  const lang = state.snapshot.settings?.language || 'vi';
+  const recentMonths = getRecentMonths(6);
+  const wasOpen = monthDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(monthDialog) : null;
+
+  monthDialog.innerHTML = `
+    <div class="sheet-body">
+      <div class="sheet-drag-handle" aria-hidden="true"></div>
+      <div class="card-header" style="margin-bottom:0;">
+        <div class="card-header-main">
+          <h2 id="month-sheet-title" class="card-title">${escapeHtml(t(lang, 'pickMonthTitle'))}</h2>
+        </div>
+        <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+      </div>
+
+      <div class="month-popover-nav">
+        <button type="button" class="icon-btn" data-action="prev-month" aria-label="Previous month">${icon('chevronLeft', 18)}</button>
+        <button type="button" class="btn btn-tinted btn-sm" data-action="current-month" style="flex:1;">${escapeHtml(t(lang, 'jumpCurrentMonth'))} (${escapeHtml(formatMonthLabel(state.currentMonthKey, lang))})</button>
+        <button type="button" class="icon-btn" data-action="next-month" aria-label="Next month">${icon('chevronRight', 18)}</button>
+      </div>
+
+      <div class="month-popover-grid">
+        ${recentMonths
+          .map(
+            (m) => `
+          <button type="button" class="month-choice-btn tabular ${m === state.currentMonthKey ? 'active' : ''}" data-action="pick-month" data-month="${escapeHtml(m)}">
+            ${escapeHtml(formatMonthLabel(m, lang))}
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  if (!wasOpen) {
+    monthDialog.showModal();
+    const initialEl = monthDialog.querySelector('.month-choice-btn.active') || monthDialog.querySelector('button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    restoreFocusState(monthDialog, focusSaved);
+  }
+}
+
+function closeMonthMenu() {
+  state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
+  if (monthDialog) monthDialog.innerHTML = '';
+  renderShell();
+  restoreOpenerFocus();
+}
+
+function renderWalletSheet() {
+  if (!state.snapshot) return;
+  ensureMount();
+  const hasSheet = Boolean(
+    state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId
+  );
+  if (!hasSheet) {
+    if (walletSheetDialog.open) walletSheetDialog.close();
+    walletSheetDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderWalletActionSheet(effectiveState());
+  if (!html) {
+    state.showAddWallet = false;
+    state.editingOpeningWalletId = null;
+    state.showAddCategory = false;
+    state.editingCategoryId = null;
+    if (walletSheetDialog.open) walletSheetDialog.close();
+    walletSheetDialog.innerHTML = '';
+    return;
+  }
+
+  const wasOpen = walletSheetDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(walletSheetDialog) : null;
+  const prevBody = wasOpen ? walletSheetDialog.querySelector('.sheet-body') : null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+
+  walletSheetDialog.innerHTML = html;
+
+  const nextBody = walletSheetDialog.querySelector('.sheet-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    walletSheetDialog.showModal();
+    const initialEl = walletSheetDialog.querySelector('[data-initial-focus]') || walletSheetDialog.querySelector('input, button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    restoreFocusState(walletSheetDialog, focusSaved);
+  }
+}
+
+function closeWalletSheet() {
+  state.showAddWallet = false;
+  state.editingOpeningWalletId = null;
+  state.showAddCategory = false;
+  state.editingCategoryId = null;
+  if (walletSheetDialog?.open) walletSheetDialog.close();
+  if (walletSheetDialog) walletSheetDialog.innerHTML = '';
+  renderShell();
+  restoreOpenerFocus();
+}
+
 function openQuickAdd(openerEl = null) {
   state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
   if (openerEl) lastDialogOpener = openerEl;
   else if (document.activeElement && document.activeElement !== document.body) {
     lastDialogOpener = document.activeElement;
@@ -721,6 +872,7 @@ function closeQuickAdd() {
 
 function openPasteModal(openerEl = null) {
   state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
   if (openerEl) lastDialogOpener = openerEl;
   syncVisualViewport();
   state.pasteError = '';
@@ -738,6 +890,7 @@ function closePasteModal() {
 
 function openTxDetail(txId, openerEl = null) {
   state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
   if (openerEl) lastDialogOpener = openerEl;
   syncVisualViewport();
   state.selectedTxId = txId;
@@ -756,6 +909,8 @@ function renderAll() {
   renderQuickAddModal();
   renderPasteModalDialog();
   renderTxDetailModal();
+  renderMonthSheet();
+  renderWalletSheet();
   renderToast();
 }
 
@@ -1029,9 +1184,8 @@ function splitPasteMessages(rawBlock) {
 
 // Event Delegation
 document.addEventListener('click', async (e) => {
-  if (state.monthMenuOpen && !e.target.closest('.month-pill-wrap')) {
-    state.monthMenuOpen = false;
-    renderShell();
+  if (state.monthMenuOpen && !e.target.closest('.month-pill-wrap') && !e.target.closest('#month-sheet-dialog')) {
+    closeMonthMenu();
   }
 
   const navEl = e.target.closest('[data-nav]');
@@ -1053,34 +1207,44 @@ document.addEventListener('click', async (e) => {
     if (state.quickAdd.open) closeQuickAdd();
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
+    if (state.monthMenuOpen) closeMonthMenu();
+    if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+      closeWalletSheet();
+    }
     return;
   }
 
   if (action === 'toggle-month-menu') {
     state.monthMenuOpen = !state.monthMenuOpen;
-    renderShell();
+    if (state.monthMenuOpen) {
+      lastDialogOpener = actionEl;
+      renderShell();
+      renderMonthSheet();
+    } else {
+      closeMonthMenu();
+    }
   } else if (action === 'pick-month') {
     state.currentMonthKey = actionEl.getAttribute('data-month') || currentIsoMonth();
-    state.monthMenuOpen = false;
     state.selectedCalendarDate = null;
     syncUrl(false);
-    renderShell();
+    closeMonthMenu();
   } else if (action === 'prev-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, -1);
     state.selectedCalendarDate = null;
     syncUrl(false);
     renderShell();
+    renderMonthSheet();
   } else if (action === 'next-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, 1);
     state.selectedCalendarDate = null;
     syncUrl(false);
     renderShell();
+    renderMonthSheet();
   } else if (action === 'current-month') {
     state.currentMonthKey = currentIsoMonth();
-    state.monthMenuOpen = false;
     state.selectedCalendarDate = null;
     syncUrl(false);
-    renderShell();
+    closeMonthMenu();
   } else if (action === 'toggle-lang') {
     await ledgerStore.updateSettings({ language: lang === 'vi' ? 'en' : 'vi' });
   } else if (action === 'toggle-theme') {
@@ -1089,9 +1253,12 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'toggle-hide-balances') {
     await ledgerStore.updateSettings({ hideBalances: !state.snapshot?.settings?.hideBalances });
   } else if (action === 'set-lang') {
-    await ledgerStore.updateSettings({ language: actionEl.getAttribute('data-lang') });
+    const nextLang = actionEl.getAttribute('data-lang') || 'vi';
+    await ledgerStore.updateSettings({ language: nextLang });
+    showToast(t(nextLang, 'settingsSavedToast'));
   } else if (action === 'set-theme') {
     await ledgerStore.updateSettings({ theme: actionEl.getAttribute('data-theme') });
+    showToast(t(lang, 'settingsSavedToast'));
   } else if (action === 'open-quick-add') {
     openQuickAdd(actionEl);
   } else if (action === 'open-tx-detail') {
@@ -1182,8 +1349,16 @@ document.addEventListener('click', async (e) => {
     await ledgerStore.approveAllPending();
   } else if (action === 'toggle-add-wallet') {
     state.showAddWallet = !state.showAddWallet;
-    if (!state.showAddWallet) state.selectedWalletIcon = '';
-    renderShell();
+    if (!state.showAddWallet) {
+      state.selectedWalletIcon = '';
+      closeWalletSheet();
+    } else {
+      state.editingOpeningWalletId = null;
+      state.showAddCategory = false;
+      state.editingCategoryId = null;
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    }
   } else if (action === 'set-wallet-filter') {
     state.walletFilterType = actionEl.getAttribute('data-filter-type') || 'all';
     renderShell();
@@ -1212,10 +1387,14 @@ document.addEventListener('click', async (e) => {
         btn.classList.toggle('active', btn === actionEl);
       });
     } else {
-      renderShell();
+      renderWalletSheet();
     }
   } else if (action === 'go-create-wallet') {
     state.showAddWallet = true;
+    state.editingOpeningWalletId = null;
+    state.showAddCategory = false;
+    state.editingCategoryId = null;
+    lastDialogOpener = actionEl;
     navigate('wallets');
     requestAnimationFrame(() => document.getElementById('add-wallet-name')?.focus());
   } else if (action === 'fill-wallet-preset') {
@@ -1245,18 +1424,23 @@ document.addEventListener('click', async (e) => {
     }
   } else if (action === 'edit-opening') {
     const walletId = actionEl.getAttribute('data-wallet-id');
-    const wallet = state.snapshot.wallets.find((w) => w.id === walletId);
-    const val = window.prompt(
-      `${wallet?.name} — ${t(lang, 'openingBalance')} (VND):`,
-      String(wallet?.openingBalance || 0)
-    );
-    if (val !== null) {
-      await ledgerStore.updateWalletOpeningBalance(walletId, parseInt(val.replace(/[^\d-]/g, ''), 10) || 0);
-    }
+    state.editingOpeningWalletId = walletId;
+    state.showAddWallet = false;
+    state.showAddCategory = false;
+    state.editingCategoryId = null;
+    lastDialogOpener = actionEl;
+    renderWalletSheet();
   } else if (action === 'toggle-add-category') {
     state.showAddCategory = !state.showAddCategory;
     state.editingCategoryId = null;
-    renderShell();
+    if (state.showAddCategory) {
+      state.showAddWallet = false;
+      state.editingOpeningWalletId = null;
+      lastDialogOpener = actionEl;
+      renderWalletSheet();
+    } else {
+      closeWalletSheet();
+    }
   } else if (action === 'pick-cat-icon') {
     state.selectedCatIcon = actionEl.getAttribute('data-icon') || 'tag';
     const form = actionEl.closest('form');
@@ -1265,7 +1449,7 @@ document.addEventListener('click', async (e) => {
         btn.classList.toggle('active', btn === actionEl);
       });
     } else {
-      renderShell();
+      renderWalletSheet();
     }
   } else if (action === 'pick-cat-color') {
     state.selectedCatColor = actionEl.getAttribute('data-color') || '#0EA5E9';
@@ -1275,13 +1459,21 @@ document.addEventListener('click', async (e) => {
         btn.classList.toggle('active', btn === actionEl);
       });
     } else {
-      renderShell();
+      renderWalletSheet();
     }
   } else if (action === 'edit-category-icon') {
     const catId = actionEl.getAttribute('data-cat-id');
     state.editingCategoryId = state.editingCategoryId === catId ? null : catId;
     state.showAddCategory = false;
-    renderShell();
+    state.showAddWallet = false;
+    state.editingOpeningWalletId = null;
+    if (state.editingCategoryId) {
+      lastDialogOpener = actionEl;
+      renderShell();
+      renderWalletSheet();
+    } else {
+      closeWalletSheet();
+    }
   } else if (action === 'update-cat-icon') {
     const catId = actionEl.getAttribute('data-cat-id');
     const iconName = actionEl.getAttribute('data-icon');
@@ -1479,6 +1671,15 @@ document.addEventListener('change', async (e) => {
   } else if (action === 'qa-cat-override') {
     state.quickAdd.overrideCategoryId = e.target.value;
     renderQuickAddModal();
+  } else if (action === 'auto-save-reminder') {
+    const form = e.target.closest('form[data-form="save-reminder"]');
+    const enabledInput = form?.querySelector('input[name="dailyReminderEnabled"]');
+    const timeInput = form?.querySelector('input[name="dailyReminderTime"]');
+    await ledgerStore.updateSettings({
+      dailyReminderEnabled: Boolean(enabledInput?.checked),
+      dailyReminderTime: String(timeInput?.value || '21:00'),
+    });
+    showToast(t(lang, 'settingsSavedToast'));
   } else if (action === 'change-tx-cat') {
     const txId = e.target.getAttribute('data-tx-id');
     const res = await ledgerStore.updateTransactionCategory(txId, e.target.value);
@@ -1610,6 +1811,8 @@ document.addEventListener('submit', async (e) => {
     renderShell();
     await notifyBalanceFluctuations(createdRecords);
   } else if (formType === 'add-wallet') {
+    state.selectedWalletIcon = '';
+    state.showAddWallet = false;
     const created = await ledgerStore.addWallet({
       name: String(fd.get('name') || ''),
       type: String(fd.get('type') || 'bank'),
@@ -1618,10 +1821,18 @@ document.addEventListener('submit', async (e) => {
       presetId: String(fd.get('presetId') || '') || null,
     });
     if (!state.quickAdd.walletId) state.quickAdd.walletId = created.id;
-    state.selectedWalletIcon = '';
-    state.showAddWallet = false;
-    renderShell();
+    closeWalletSheet();
     showToast(t(lang, 'walletCreatedToast', { name: created.name }));
+  } else if (formType === 'edit-opening-balance') {
+    const walletId = String(fd.get('walletId') || state.editingOpeningWalletId || '');
+    const rawVal = String(fd.get('openingBalance') || '0');
+    const parsedVal = parseInt(rawVal.replace(/[^\d-]/g, ''), 10) || 0;
+    if (walletId) {
+      state.editingOpeningWalletId = null;
+      await ledgerStore.updateWalletOpeningBalance(walletId, parsedVal);
+      closeWalletSheet();
+      showToast(t(lang, 'settingsSavedToast'));
+    }
   } else if (formType === 'quick-create-wallet') {
     const created = await ledgerStore.addWallet({
       name: String(fd.get('name') || ''),
@@ -1638,6 +1849,7 @@ document.addEventListener('submit', async (e) => {
   } else if (formType === 'add-category') {
     const catName = String(fd.get('name') || '').trim();
     if (!catName) return;
+    state.showAddCategory = false;
     const createdCat = await ledgerStore.addCategory({
       type: String(fd.get('type') || 'expense'),
       nameVi: catName,
@@ -1645,8 +1857,7 @@ document.addEventListener('submit', async (e) => {
       icon: state.selectedCatIcon || 'tag',
       color: state.selectedCatColor || '#0EA5E9',
     });
-    state.showAddCategory = false;
-    renderShell();
+    closeWalletSheet();
     showToast(t(lang, 'categoryCreatedToast', { name: createdCat.nameVi }));
   } else if (formType === 'save-budget') {
     await ledgerStore.saveBudget({
@@ -1672,14 +1883,14 @@ document.addEventListener('submit', async (e) => {
       dailyReminderEnabled: fd.get('dailyReminderEnabled') === 'on',
       dailyReminderTime: String(fd.get('dailyReminderTime') || '21:00'),
     });
-    showToast(t(lang, 'save'));
+    showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'save-cloud') {
     await ledgerStore.updateSettings({
       webhookSecret: String(fd.get('webhookSecret') || ''),
       supabaseUrl: String(fd.get('supabaseUrl') || ''),
       supabaseAnonKey: String(fd.get('supabaseAnonKey') || ''),
     });
-    showToast(t(lang, 'save'));
+    showToast(t(lang, 'settingsSavedToast'));
   }
 });
 
@@ -1689,9 +1900,7 @@ document.addEventListener('keydown', (e) => {
   const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
 
   if (e.key === 'Escape' && state.monthMenuOpen) {
-    state.monthMenuOpen = false;
-    renderShell();
-    document.querySelector('[data-action="toggle-month-menu"]')?.focus();
+    closeMonthMenu();
     return;
   }
 
@@ -1703,7 +1912,12 @@ document.addEventListener('keydown', (e) => {
     !inTextField &&
     !state.quickAdd.open &&
     !state.showPasteModal &&
-    !state.selectedTxId
+    !state.selectedTxId &&
+    !state.monthMenuOpen &&
+    !state.showAddWallet &&
+    !state.editingOpeningWalletId &&
+    !state.showAddCategory &&
+    !state.editingCategoryId
   ) {
     e.preventDefault();
     openQuickAdd(document.activeElement);
@@ -1723,7 +1937,11 @@ window.addEventListener('popstate', () => {
   state.currentMonthKey = getMonthFromLocation();
   state.reviewTab = getReviewTabFromLocation();
   state.monthMenuOpen = false;
-  renderShell();
+  state.showAddWallet = false;
+  state.editingOpeningWalletId = null;
+  state.showAddCategory = false;
+  state.editingCategoryId = null;
+  renderAll();
 });
 
 if (window.visualViewport) {
@@ -1807,9 +2025,12 @@ window.__handleAndroidBack = () => {
     closeTxDetail();
     return true;
   }
+  if (state.showAddWallet || state.editingOpeningWalletId || state.showAddCategory || state.editingCategoryId) {
+    closeWalletSheet();
+    return true;
+  }
   if (state.monthMenuOpen) {
-    state.monthMenuOpen = false;
-    renderShell();
+    closeMonthMenu();
     return true;
   }
   if (state.route !== 'overview') {

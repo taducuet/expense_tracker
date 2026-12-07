@@ -63,11 +63,13 @@ export function renderQuickAddSheet(state) {
       <div class="sheet-body sheet-body--quick-add">
         <div class="sheet-drag-handle" aria-hidden="true"></div>
         <div class="card-header qa-header" style="margin-bottom:0;">
-          <h2 id="quick-add-title" class="card-title">${escapeHtml(t(lang, 'quickAddTitle'))}</h2>
-          <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+          <div class="card-header-main">
+            <h2 id="quick-add-title" class="card-title">${escapeHtml(t(lang, 'quickAddTitle'))}</h2>
+          </div>
+          <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
         </div>
 
-        <div class="card" style="background:var(--bg-elevated);padding:14px;">
+        <div class="card" style="background:var(--surface-elevated);padding:14px;">
           <div style="font-weight:700;font-size:0.9375rem;">${escapeHtml(t(lang, 'needWalletForQuickAdd'))}</div>
           <div class="text-muted" style="font-size:0.875rem;margin-top:4px;">${escapeHtml(t(lang, 'noWalletsDesc'))}</div>
         </div>
@@ -89,7 +91,7 @@ export function renderQuickAddSheet(state) {
             <label class="field-label" for="qa-create-wallet-name">${escapeHtml(t(lang, 'walletLabel'))}</label>
             <input id="qa-create-wallet-name" class="input" name="name" data-initial-focus placeholder="${escapeHtml(t(lang, 'walletNamePlaceholder'))}" required />
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-grid-2">
             <select class="select" name="type" aria-label="Wallet type">
               <option value="bank">${escapeHtml(t(lang, 'walletTypeBank'))}</option>
               <option value="ewallet">${escapeHtml(t(lang, 'walletTypeEwallet'))}</option>
@@ -97,7 +99,7 @@ export function renderQuickAddSheet(state) {
               <option value="investment">${escapeHtml(t(lang, 'walletTypeInvestment'))}</option>
               <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
             </select>
-            <input class="input" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
+            <input class="input tabular" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
           </div>
           <button type="submit" class="btn btn-primary">
             ${icon('plus', 18)}
@@ -155,8 +157,10 @@ export function renderQuickAddSheet(state) {
     <div class="sheet-body sheet-body--quick-add">
       <div class="sheet-drag-handle" aria-hidden="true"></div>
       <div class="card-header qa-header" style="margin-bottom:0;">
-        <h2 id="quick-add-title" class="card-title">${escapeHtml(t(lang, 'quickAddTitle'))}</h2>
-        <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+        <div class="card-header-main">
+          <h2 id="quick-add-title" class="card-title">${escapeHtml(t(lang, 'quickAddTitle'))}</h2>
+        </div>
+        <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
       </div>
 
       <div class="segmented" role="tablist" aria-label="${escapeHtml(t(lang, 'quickAddTitle'))}">
@@ -186,7 +190,7 @@ export function renderQuickAddSheet(state) {
               placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
             />
           </div>
-          <div class="card" data-role="smart-preview" style="background:var(--bg-elevated);">
+          <div class="card" data-role="smart-preview" style="background:var(--surface-elevated);">
             ${smartPreviewState.html}
           </div>
           <button type="submit" class="btn btn-primary" data-role="smart-submit" ${!smartPreviewState.hasAmount ? 'disabled' : ''}>
@@ -243,8 +247,8 @@ export function renderQuickAddSheet(state) {
               ? otherWallets.length === 0
                 ? `<div class="text-warning" style="font-size:0.8125rem;font-weight:600;">${escapeHtml(t(lang, 'needTwoWalletsTransfer'))}</div>`
                 : `<div style="display:flex;align-items:center;gap:8px;">
-                    <label for="qa-to-wallet" class="text-muted" style="font-size:12px;font-weight:700;white-space:nowrap;">${escapeHtml(t(lang, 'toWallet'))}:</label>
-                    <select id="qa-to-wallet" class="select" data-action="qa-to-wallet" style="min-height:38px;">
+                    <label for="qa-to-wallet" class="text-muted" style="font-size:0.75rem;font-weight:700;white-space:nowrap;">${escapeHtml(t(lang, 'toWallet'))}:</label>
+                    <select id="qa-to-wallet" class="select" data-action="qa-to-wallet">
                       ${otherWallets
                         .map(
                           (w) => `<option value="${escapeHtml(w.id)}" ${activeToWalletId === w.id ? 'selected' : ''}>${escapeHtml(w.name)}</option>`

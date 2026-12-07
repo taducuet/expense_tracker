@@ -1,191 +1,296 @@
-/* Material 3 (material-you) Design Tokens — Royal Blue Tonal Palette + Plus Jakarta Sans & Roboto */
+/* Unified Mobile-First Design System Tokens — Sổ Thu Chi / LedgerVND
+ * Theme: Crisp Light (#F5F5F7 / #FFFFFF) & True AMOLED Dark (#000000 / #111113 / #1C1C1E)
+ * Target: Samsung Galaxy S23+ (360px min viewport, Android PWA / WebView) + Desktop Fallback
+ * Accessibility: All primary/secondary text & status roles verified >= 4.5:1 WCAG 2.1 AA
+ */
 
 :root {
   color-scheme: light;
 
-  /* M3 System Color Roles (Light) */
+  /* 1. Core Surface Hierarchy (Light Mode) */
+  --surface-page: #F5F5F7;
+  --surface-card: #FFFFFF;
+  --surface-elevated: #EFEFF4;
+  --surface-hover: #E5E5EA;
+  --surface-nav: #FFFFFF;
+  --surface-scrim: rgba(0, 0, 0, 0.45);
+
+  /* 2. Borders (Light Mode — Subtle Crisp Hairlines) */
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-card: 1px solid var(--border-subtle);
+
+  /* 3. Text & Financial Ink Roles (WCAG AA/AAA Verified) */
+  --text-primary: #0F172A;
+  --text-secondary: #52525B;
+  --text-muted: #52525B;
+
+  --ink-accent: #1557D6;
+  --ink-income: #157A3B;
+  --ink-expense: #C62828;
+  --ink-transfer: #1557D6;
+  --ink-warning: #8A4F00;
+
+  /* 4. Semantic Brand, Status & CTA Hierarchy Tokens */
+  --accent-primary: #1557D6;
+  --accent-primary-soft: #EBF2FE;
+  --accent-income: #157A3B;
+  --accent-income-soft: #EAF7EE;
+  --accent-expense: #C62828;
+  --accent-expense-soft: #FDEEEE;
+  --accent-transfer: #1557D6;
+  --accent-transfer-soft: #EBF2FE;
+  --accent-warning: #D97706;
+  --accent-warning-soft: #FEF3C7;
+  --badge-warning-solid-bg: #F59E0B;
+  --badge-warning-solid-fg: #1F1300;
+
+  --btn-primary-bg: #1557D6;
+  --btn-primary-fg: #FFFFFF;
+  --btn-tinted-bg: #EBF2FE;
+  --btn-tinted-fg: #1557D6;
+  --btn-ghost-bg: transparent;
+  --btn-ghost-fg: var(--text-secondary);
+  --btn-ghost-border: var(--border-strong);
+  --btn-income-bg: #157A3B;
+  --btn-income-fg: #FFFFFF;
+
+  --toggle-track-off: #D4D4D8;
+  --toggle-track-on: #1557D6;
+  --toggle-thumb: #FFFFFF;
+
+  /* 5. Financial Widget Surfaces */
+  --kpi-income-bg: #EAF7EE;
+  --kpi-expense-bg: #FDEEEE;
+  --budget-strip-bg: #EBF2FE;
+  --budget-track-bg: #D0E0FC;
+  --budget-fill-bg: #1557D6;
+  --nav-bar-bg: var(--surface-nav);
+
+  /* 6. Backward-Compatible System & Semantic Surface Aliases */
+  --bg-canvas: var(--surface-page);
+  --bg-surface: var(--surface-card);
+  --bg-elevated: var(--surface-elevated);
+  --bg-muted: var(--surface-hover);
+  --bg-scrim: var(--surface-scrim);
+
   --md-sys-color-primary: #1557D6;
   --md-sys-color-on-primary: #FFFFFF;
-  --md-sys-color-primary-container: #C4DDFD;
+  --md-sys-color-primary-container: #DCE7FB;
   --md-sys-color-on-primary-container: #07214A;
 
-  --md-sys-color-secondary: #4B5D7B;
+  --md-sys-color-secondary: #475569;
   --md-sys-color-on-secondary: #FFFFFF;
-  --md-sys-color-secondary-container: #DCE7FB;
+  --md-sys-color-secondary-container: #EBF2FE;
   --md-sys-color-on-secondary-container: #0D2D6C;
 
   --md-sys-color-tertiary: #5D587B;
   --md-sys-color-tertiary-container: #E6DEFF;
   --md-sys-color-on-tertiary-container: #1C1736;
 
-  --md-sys-color-surface: #F2F5FA;
-  --md-sys-color-surface-container-lowest: #FFFFFF;
-  --md-sys-color-surface-container-low: #FFFFFF;
-  --md-sys-color-surface-container: #E8EEF8;
-  --md-sys-color-surface-container-high: #EDF2F9;
-  --md-sys-color-surface-container-highest: #E2E8F2;
+  /* Keep direct hex on --md-sys-color-surface for main.js meta[name="theme-color"] sync */
+  --md-sys-color-surface: #F5F5F7;
+  --md-sys-color-surface-container-lowest: var(--surface-card);
+  --md-sys-color-surface-container-low: var(--surface-card);
+  --md-sys-color-surface-container: var(--surface-card);
+  --md-sys-color-surface-container-high: var(--surface-elevated);
+  --md-sys-color-surface-container-highest: var(--surface-hover);
 
-  --md-sys-color-on-surface: #0F172A;
-  --md-sys-color-on-surface-variant: #475569;
-  --md-sys-color-outline: #7A869A;
-  --md-sys-color-outline-variant: #DCE3EE;
+  --md-sys-color-on-surface: var(--text-primary);
+  --md-sys-color-on-surface-variant: var(--text-secondary);
+  --md-sys-color-outline: var(--border-strong);
+  --md-sys-color-outline-variant: var(--border-subtle);
 
   --md-sys-color-error: #C62828;
   --md-sys-color-on-error: #FFFFFF;
   --md-sys-color-error-container: #FDEEEE;
   --md-sys-color-on-error-container: #7F1D1D;
 
-  --md-sys-color-inverse-surface: #1E293B;
-  --md-sys-color-inverse-on-surface: #F1F5F9;
-  --md-sys-color-inverse-primary: #93C5FD;
-  --md-sys-color-scrim: rgba(15, 23, 42, 0.45);
+  --md-sys-color-inverse-surface: #18181B;
+  --md-sys-color-inverse-on-surface: #F4F4F5;
+  --md-sys-color-inverse-primary: #60A5FA;
+  --md-sys-color-scrim: var(--surface-scrim);
 
-  /* Mockup Tonal Surfaces & Financial Status Roles (WCAG 4.5:1+) */
-  --kpi-income-bg: #EAF7EE;
-  --kpi-expense-bg: #FDEEEE;
-  --budget-strip-bg: #E7EFFB;
-  --budget-track-bg: #CFDDF5;
-  --budget-fill-bg: #1557D6;
-  --nav-bar-bg: #FFFFFF;
-
-  --ink-accent: var(--md-sys-color-primary);
-  --ink-income: #147A38;
-  --ink-expense: #C62828;
-  --ink-transfer: #1557D6;
-  --ink-warning: #8A5300;
-
-  --btn-primary-bg: var(--md-sys-color-primary);
-  --btn-primary-fg: var(--md-sys-color-on-primary);
-  --btn-income-bg: #147A38;
-  --btn-income-fg: #FFFFFF;
-
-  --accent-primary: #1557D6;
-  --accent-primary-soft: #DCE7FB;
-  --accent-income: #147A38;
-  --accent-income-soft: #EAF7EE;
-  --accent-expense: #C62828;
-  --accent-expense-soft: #FDEEEE;
-  --accent-transfer: #1557D6;
-  --accent-transfer-soft: #DCE7FB;
-  --accent-warning: #F59E0B;
-  --accent-warning-soft: #FEF3C7;
-  --badge-warning-solid-bg: #F59E0B;
-  --badge-warning-solid-fg: #1F1300;
-
-  /* Semantic Surface & Text Aliases */
-  --bg-canvas: var(--md-sys-color-surface);
-  --bg-surface: var(--md-sys-color-surface-container-lowest);
-  --bg-elevated: var(--md-sys-color-surface-container-high);
-  --bg-muted: var(--md-sys-color-surface-container-highest);
-  --bg-scrim: var(--md-sys-color-scrim);
-
-  --border-subtle: var(--md-sys-color-outline-variant);
-  --border-strong: var(--md-sys-color-outline);
-
-  --text-primary: var(--md-sys-color-on-surface);
-  --text-secondary: var(--md-sys-color-on-surface-variant);
-  --text-muted: var(--md-sys-color-on-surface-variant);
-
-  /* M3 Elevation & Shape (Radius: 20-24px cards, 16px inner boxes & FAB) */
+  /* 7. Elevation & Shape Scale (rounded-t-2xl = 16px bottom sheets, crisp cards) */
   --shadow-sm: none;
-  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
-  --shadow-floating: 0 6px 18px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-floating: 0 6px 20px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
   --shadow-fab: var(--shadow-floating);
 
-  --md-sys-shape-xs: 8px;
-  --md-sys-shape-sm: 12px;
-  --md-sys-shape-md: 20px;
-  --md-sys-shape-lg: 16px;
-  --md-sys-shape-xl: 24px;
-  --md-sys-shape-full: 999px;
-
-  --radius-card-lg: 24px;
-  --radius-card-md: 20px;
-  --radius-box: 16px;
+  --radius-xs: 8px;
   --radius-sm: 12px;
   --radius-md: 16px;
   --radius-lg: 20px;
   --radius-xl: 24px;
+  --radius-box: 12px;
+  --radius-card-md: 16px;
+  --radius-card-lg: 16px;
+  --radius-sheet: 16px;
+  --radius-full: 9999px;
 
-  /* Typography: Plus Jakarta Sans + Roboto */
+  --md-sys-shape-xs: var(--radius-xs);
+  --md-sys-shape-sm: var(--radius-sm);
+  --md-sys-shape-md: var(--radius-md);
+  --md-sys-shape-lg: var(--radius-md);
+  --md-sys-shape-xl: var(--radius-lg);
+  --md-sys-shape-full: var(--radius-full);
+
+  /* 8. Vietnamese-Safe Typography Scale */
   --font-display: "Plus Jakarta Sans", Roboto, system-ui, -apple-system, sans-serif;
   --font-sans: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-card-title: 1rem;
+  --font-weight-card-title: 600;
+  --leading-card-title: 1.35;
+  --text-kpi: clamp(0.95rem, 3.8vw, 1.1875rem);
+  --text-hero: clamp(1.875rem, 7vw, 2.375rem);
+
+  /* 9. Spacing, Layout, Safe Areas & Samsung S23+ Ergonomics */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  --viewport-min: 360px;
+  --container-mobile-max: 28rem;
+  --container-desktop-max: 61.25rem;
+  --sidebar-width: 264px;
+  --page-gutter: 16px;
+  --app-min-height: 100dvh;
+
+  --touch-target-min: 44px;
+  --touch-target-comfortable: 48px;
+
   --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --page-bottom-inset: calc(6rem + var(--safe-bottom));
+  --nav-bar-height: 68px;
+  --fab-size: 56px;
+
+  /* 10. Motion & Z-Index Layering */
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --z-header: 30;
+  --z-nav: 40;
+  --z-fab: 45;
+  --z-sheet: 60;
+  --z-toast: 80;
 }
 
 html[data-theme="dark"] {
   color-scheme: dark;
 
-  --md-sys-color-primary: #8AB4F8;
-  --md-sys-color-on-primary: #06214D;
-  --md-sys-color-primary-container: #1B3B6F;
-  --md-sys-color-on-primary-container: #DCE7FB;
+  /* 1. True AMOLED Dark Surface Hierarchy */
+  --surface-page: #000000;
+  --surface-card: #111113;
+  --surface-elevated: #1C1C1E;
+  --surface-hover: #262629;
+  --surface-nav: #111113;
+  --surface-scrim: rgba(0, 0, 0, 0.78);
 
-  --md-sys-color-secondary: #B4C6E0;
-  --md-sys-color-on-secondary: #1D2D44;
-  --md-sys-color-secondary-container: #223554;
-  --md-sys-color-on-secondary-container: #DCE7FB;
+  /* 2. Borders (AMOLED Crisp Translucent Hairlines) */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-card: 1px solid rgba(255, 255, 255, 0.08);
 
-  --md-sys-color-tertiary: #CAC1E9;
-  --md-sys-color-tertiary-container: #484264;
-  --md-sys-color-on-tertiary-container: #E6DEFF;
+  /* 3. Text & Financial Ink Roles (WCAG AA/AAA Verified on #000/#111113/#1C1C1E) */
+  --text-primary: #F4F4F5;
+  --text-secondary: #A1A1AA;
+  --text-muted: #A1A1AA;
 
-  --md-sys-color-surface: #0D1117;
-  --md-sys-color-surface-container-lowest: #161C26;
-  --md-sys-color-surface-container-low: #161C26;
-  --md-sys-color-surface-container: #1C2432;
-  --md-sys-color-surface-container-high: #212A3A;
-  --md-sys-color-surface-container-highest: #2A3548;
-
-  --md-sys-color-on-surface: #F1F5F9;
-  --md-sys-color-on-surface-variant: #94A3B8;
-  --md-sys-color-outline: #64748B;
-  --md-sys-color-outline-variant: #243044;
-
-  --md-sys-color-error: #FB7185;
-  --md-sys-color-on-error: #4C0519;
-  --md-sys-color-error-container: #3E1520;
-  --md-sys-color-on-error-container: #FECDD3;
-
-  --md-sys-color-inverse-surface: #E2E8F0;
-  --md-sys-color-inverse-on-surface: #0F172A;
-  --md-sys-color-inverse-primary: #1557D6;
-  --md-sys-color-scrim: rgba(2, 6, 14, 0.72);
-
-  --kpi-income-bg: #12281D;
-  --kpi-expense-bg: #2D171B;
-  --budget-strip-bg: #182334;
-  --budget-track-bg: #263854;
-  --budget-fill-bg: #8AB4F8;
-  --nav-bar-bg: #131923;
-
-  --ink-accent: var(--md-sys-color-primary);
+  --ink-accent: #60A5FA;
   --ink-income: #4ADE80;
   --ink-expense: #FB7185;
-  --ink-transfer: #8AB4F8;
+  --ink-transfer: #60A5FA;
   --ink-warning: #FBBF24;
 
-  --btn-primary-bg: var(--md-sys-color-primary);
-  --btn-primary-fg: var(--md-sys-color-on-primary);
-  --btn-income-bg: #4ADE80;
-  --btn-income-fg: #052E16;
-
-  --accent-primary: #8AB4F8;
-  --accent-primary-soft: #223554;
+  /* 4. Semantic Brand, Status & CTA Hierarchy Tokens */
+  --accent-primary: #60A5FA;
+  --accent-primary-soft: rgba(96, 165, 250, 0.14);
   --accent-income: #4ADE80;
-  --accent-income-soft: #12281D;
+  --accent-income-soft: #0D2618;
   --accent-expense: #FB7185;
-  --accent-expense-soft: #2D171B;
-  --accent-transfer: #8AB4F8;
-  --accent-transfer-soft: #223554;
+  --accent-expense-soft: #2A1216;
+  --accent-transfer: #60A5FA;
+  --accent-transfer-soft: #111B2E;
   --accent-warning: #FBBF24;
-  --accent-warning-soft: #362608;
+  --accent-warning-soft: #2B1E08;
   --badge-warning-solid-bg: #FBBF24;
   --badge-warning-solid-fg: #1C1100;
 
+  --btn-primary-bg: #60A5FA;
+  --btn-primary-fg: #041630;
+  --btn-tinted-bg: #172554;
+  --btn-tinted-fg: #DBEAFE;
+  --btn-ghost-bg: transparent;
+  --btn-ghost-fg: var(--text-secondary);
+  --btn-ghost-border: rgba(255, 255, 255, 0.14);
+  --btn-income-bg: #4ADE80;
+  --btn-income-fg: #052E16;
+
+  --toggle-track-off: #2C2C2E;
+  --toggle-track-on: #60A5FA;
+  --toggle-thumb: #FFFFFF;
+
+  /* 5. Financial Widget Surfaces */
+  --kpi-income-bg: #0D2618;
+  --kpi-expense-bg: #2A1216;
+  --budget-strip-bg: #111B2E;
+  --budget-track-bg: #1E2E4D;
+  --budget-fill-bg: #60A5FA;
+  --nav-bar-bg: var(--surface-nav);
+
+  /* 6. Backward-Compatible System Aliases */
+  --md-sys-color-primary: #60A5FA;
+  --md-sys-color-on-primary: #041630;
+  --md-sys-color-primary-container: #172554;
+  --md-sys-color-on-primary-container: #DBEAFE;
+
+  --md-sys-color-secondary: #A1A1AA;
+  --md-sys-color-on-secondary: #111113;
+  --md-sys-color-secondary-container: #172554;
+  --md-sys-color-on-secondary-container: #DBEAFE;
+
+  --md-sys-color-tertiary: #C4B5FD;
+  --md-sys-color-tertiary-container: #2E1065;
+  --md-sys-color-on-tertiary-container: #EDE9FE;
+
+  /* Keep direct hex on --md-sys-color-surface for main.js meta[name="theme-color"] sync */
+  --md-sys-color-surface: #000000;
+  --md-sys-color-surface-container-lowest: var(--surface-card);
+  --md-sys-color-surface-container-low: var(--surface-card);
+  --md-sys-color-surface-container: var(--surface-card);
+  --md-sys-color-surface-container-high: var(--surface-elevated);
+  --md-sys-color-surface-container-highest: var(--surface-hover);
+
+  --md-sys-color-on-surface: var(--text-primary);
+  --md-sys-color-on-surface-variant: var(--text-secondary);
+  --md-sys-color-outline: var(--border-strong);
+  --md-sys-color-outline-variant: var(--border-subtle);
+
+  --md-sys-color-error: #FB7185;
+  --md-sys-color-on-error: #4C0519;
+  --md-sys-color-error-container: #3B1119;
+  --md-sys-color-on-error-container: #FECDD3;
+
+  --md-sys-color-inverse-surface: #F4F4F5;
+  --md-sys-color-inverse-on-surface: #09090B;
+  --md-sys-color-inverse-primary: #1557D6;
+  --md-sys-color-scrim: var(--surface-scrim);
+
+  /* 7. Elevation (AMOLED uses hairline borders instead of heavy shadows) */
   --shadow-sm: none;
-  --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.36);
-  --shadow-floating: 0 8px 22px rgba(0, 0, 0, 0.52), 0 2px 6px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.72);
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.68);
+  --shadow-fab: var(--shadow-floating);
 }
