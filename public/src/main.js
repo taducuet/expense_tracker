@@ -1,7 +1,7 @@
 import { classifyTransactionInstant } from './lib/classifier/auto-classify.js';
 import { ledgerStore } from './lib/db/idb-store.js';
 import { getSyncStatus, runSyncCycle, startSyncLifecycle } from './lib/db/sync-engine.js';
-import { evaluateCalcExpression, formatVnd } from './lib/format/vnd.js';
+import { formatVnd } from './lib/format/vnd.js';
 import { t } from './lib/i18n/dictionaries.js';
 import { toDateKey } from './lib/ledger/balances.js';
 import { parseBankNotification } from './lib/parsers/bank-notifications.js';
@@ -601,7 +601,7 @@ function renderQuickAddModal(moveInitialFocus = false) {
     }
   }
 
-  if (!wasOpen || moveInitialFocus) {
+  if (!wasOpen || moveInitialFocus || (focusSaved && !quickAddDialog.querySelector(focusSaved.selector))) {
     const initialEl = quickAddDialog.querySelector('[data-initial-focus]') || quickAddDialog.querySelector('button, input, select');
     initialEl?.focus({ preventScroll: true });
   } else {
@@ -705,7 +705,8 @@ async function commitPendingDelete() {
 }
 
 async function saveQuickAddCalc() {
-  const amount = evaluateCalcExpression(state.quickAdd.calcExpr);
+  const digits = String(state.quickAdd.calcExpr || '').replace(/\D/g, '').slice(0, 12);
+  const amount = digits ? parseInt(digits, 10) : 0;
   if (!amount || amount <= 0) return;
   syncQuickAddWallets();
   if (!state.quickAdd.walletId) return;
@@ -742,6 +743,76 @@ function downloadFile(filename, content, mimeType) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+const notifiedRecordIds = new Set();
+
+async function notifyBalanceFluctuations(records) {
+  if (!Array.isArray(records) || records.length === 0) return;
+  const fresh = records.filter((r) => r && r.id && !notifiedRecordIds.has(r.id));
+  if (fresh.length === 0) return;
+  for (const r of fresh) notifiedRecordIds.add(r.id);
+
+  const snap = state.snapshot || (await ledgerStore.getSnapshot());
+  const lang = snap.settings?.language || 'vi';
+  const walletMap = new Map((snap.wallets || []).map((w) => [w.id, w]));
+
+  const latest = fresh[0];
+  const walletName = walletMap.get(latest.walletId)?.name || latest.provider.toUpperCase();
+  const signedAmt = `${latest.direction === 'in' ? '+' : '-'}${formatVnd(latest.amount, lang)}`;
+
+  const toastMsg =
+    fresh.length === 1
+      ? t(lang, 'newFluctuationSingleToast', { wallet: walletName, amount: signedAmt })
+      : t(lang, 'newFluctuationsToast', { count: fresh.length });
+
+  showToast(toastMsg, {
+    actionLabel: t(lang, 'reviewNowAction'),
+    actionName: 'open-review',
+    durationMs: 6500,
+  });
+
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    const title =
+      fresh.length === 1
+        ? `${walletName} ${signedAmt}`
+        : t(lang, 'newFluctuationsToast', { count: fresh.length });
+    const body =
+      fresh.length === 1
+        ? [
+            latest.cleanNote || latest.rawNote,
+            latest.balanceAfter != null
+              ? t(lang, 'reportedBalanceAfter', { amount: formatVnd(latest.balanceAfter, lang) })
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' • ')
+        : fresh
+            .slice(0, 3)
+            .map((r) => {
+              const w = walletMap.get(r.walletId)?.name || r.provider.toUpperCase();
+              return `${w}: ${r.direction === 'in' ? '+' : '-'}${formatVnd(r.amount, lang)}`;
+            })
+            .join('\n');
+
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg?.showNotification) {
+        await reg.showNotification(title, {
+          body,
+          icon: '/icons/icon-192.png',
+          badge: '/icons/icon-192.png',
+          tag: fresh.length === 1 ? `iet-fluct-${latest.id}` : 'iet-fluct-batch',
+          renotify: true,
+          data: { url: '/review' },
+        });
+      } else {
+        new Notification(title, { body });
+      }
+    } catch (_) {
+      // ignore Notification API restrictions
+    }
+  }
 }
 
 async function triggerReminderNotification(isTest = false) {
@@ -794,6 +865,7 @@ async function simulateBidvAndMomo() {
     'Nạp tiền thành công +600.000đ vào Ví MoMo từ BIDV lúc 18:17 29/11/2026. Số dư ví: 1.250.000đ.';
 
   const secret = state.snapshot?.settings?.webhookSecret || 'iet-s23-local-secret';
+  let pulled = 0;
   try {
     await fetch('/api/ingest/notification', {
       method: 'POST',
@@ -805,13 +877,31 @@ async function simulateBidvAndMomo() {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ app: 'MoMo', title: 'MoMo', body: sampleMomo }),
     });
-    await runSyncCycle();
+    const cycle = await runSyncCycle();
+    pulled = cycle?.pullResult?.pulled || 0;
   } catch (_) {
-    await ledgerStore.ingestRawNotification({ app: 'BIDV SmartBanking', body: sampleBidv });
-    await ledgerStore.ingestRawNotification({ app: 'MoMo', body: sampleMomo });
+    // local fallback below
   }
-  const lang = state.snapshot?.settings?.language || 'vi';
-  showToast(t(lang, 'simulateSuccess'));
+
+  if (pulled === 0) {
+    const localCreated = [];
+    const res1 = await ledgerStore.ingestRawNotification({ app: 'BIDV SmartBanking', body: sampleBidv });
+    if (res1.status === 'created' && res1.record) localCreated.push(res1.record);
+    const res2 = await ledgerStore.ingestRawNotification({ app: 'MoMo', body: sampleMomo });
+    if (res2.status === 'created' && res2.record) localCreated.push(res2.record);
+
+    if (localCreated.length > 0) {
+      await notifyBalanceFluctuations(localCreated);
+      return;
+    }
+
+    const lang = state.snapshot?.settings?.language || 'vi';
+    showToast(t(lang, 'simulateSuccess'), {
+      actionLabel: t(lang, 'reviewNowAction'),
+      actionName: 'open-review',
+      durationMs: 5000,
+    });
+  }
 }
 
 function splitPasteMessages(rawBlock) {
@@ -912,16 +1002,12 @@ document.addEventListener('click', async (e) => {
       if (other) state.quickAdd.toWalletId = other.id;
     }
     renderQuickAddModal();
-  } else if (action === 'qa-key') {
-    const key = actionEl.getAttribute('data-key');
-    if (key === 'DEL') {
-      state.quickAdd.calcExpr = state.quickAdd.calcExpr.slice(0, -1);
-    } else {
-      state.quickAdd.calcExpr += key;
-    }
-    renderQuickAddModal();
-  } else if (action === 'qa-save') {
-    await saveQuickAddCalc();
+  } else if (action === 'open-review') {
+    state.toast = null;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    renderToast();
+    state.reviewTab = 'pending';
+    navigate('review');
   } else if (action === 'delete-tx') {
     const txId = actionEl.getAttribute('data-tx-id');
     closeTxDetail();
@@ -1025,6 +1111,7 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'enable-push') {
     if ('Notification' in window) {
       const perm = await Notification.requestPermission();
+      renderShell();
       showToast(`Notification permission: ${perm}`);
     }
   } else if (action === 'test-push') {
@@ -1063,7 +1150,58 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('input', (e) => {
   const action = e.target.getAttribute('data-action');
-  if (action === 'qa-note') {
+  if (action === 'qa-amount') {
+    const inputEl = e.target;
+    const lang = state.snapshot?.settings?.language || 'vi';
+    const rawVal = String(inputEl.value || '');
+    const selStart = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : rawVal.length;
+    const digitsBeforeCaret = rawVal.slice(0, selStart).replace(/\D/g, '').length;
+
+    let digits = rawVal.replace(/\D/g, '').slice(0, 12);
+    digits = digits.replace(/^0+(?=\d)/, '');
+    state.quickAdd.calcExpr = digits;
+
+    const amount = digits ? parseInt(digits, 10) : 0;
+    const formatted =
+      amount > 0
+        ? formatVnd(amount, lang, { showSymbol: false })
+        : digits === '0'
+          ? '0'
+          : '';
+
+    if (inputEl.value !== formatted) {
+      inputEl.value = formatted;
+      if (typeof inputEl.setSelectionRange === 'function') {
+        let targetPos = formatted.length;
+        if (digitsBeforeCaret <= 0) {
+          targetPos = 0;
+        } else {
+          let seen = 0;
+          for (let idx = 0; idx < formatted.length; idx++) {
+            if (/\d/.test(formatted[idx])) {
+              seen++;
+              if (seen === digitsBeforeCaret) {
+                targetPos = idx + 1;
+                break;
+              }
+            }
+          }
+        }
+        try {
+          inputEl.setSelectionRange(targetPos, targetPos);
+        } catch (_) {
+          // ignore selection errors
+        }
+      }
+    }
+
+    const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+    const otherWallets = activeWallets.filter((w) => w.id !== state.quickAdd.walletId);
+    const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
+    if (submitBtn) {
+      submitBtn.disabled = amount <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
+    }
+  } else if (action === 'qa-note') {
     state.quickAdd.note = e.target.value;
     if (state.quickAdd.type !== 'transfer' && !state.quickAdd.overrideCategoryId && state.snapshot) {
       const catSelect = quickAddDialog?.querySelector('#qa-cat-override');
@@ -1175,7 +1313,9 @@ document.addEventListener('submit', async (e) => {
   const fd = new FormData(form);
   const lang = state.snapshot?.settings?.language || 'vi';
 
-  if (formType === 'smart-quick-add') {
+  if (formType === 'manual-quick-add') {
+    await saveQuickAddCalc();
+  } else if (formType === 'smart-quick-add') {
     const raw = String(fd.get('smartText') || '');
     const parsed = parseSmartText(raw, state.snapshot.wallets, state.quickAdd.walletId);
     if (!parsed || !parsed.amount || !parsed.walletId) return;
@@ -1222,16 +1362,16 @@ document.addEventListener('submit', async (e) => {
   } else if (formType === 'paste-messages') {
     const rawBlock = String(fd.get('messages') || '');
     const chunks = splitPasteMessages(rawBlock);
-    let created = 0;
+    const createdRecords = [];
     const unparsedChunks = [];
 
     for (const chunk of chunks) {
       const res = await ledgerStore.ingestRawNotification({ body: chunk });
-      if (res.status === 'created') created++;
+      if (res.status === 'created' && res.record) createdRecords.push(res.record);
       else if (res.status === 'unparsed') unparsedChunks.push(chunk);
     }
 
-    if (created === 0) {
+    if (createdRecords.length === 0) {
       state.pasteDraft = rawBlock;
       state.pasteError = t(lang, 'pasteParseError');
       renderPasteModalDialog();
@@ -1253,7 +1393,7 @@ document.addEventListener('submit', async (e) => {
     state.reviewTab = 'pending';
     syncUrl(false);
     renderShell();
-    showToast(lang === 'vi' ? `Đã trích xuất ${created} bản ghi chờ duyệt` : `Staged ${created} pending record(s)`);
+    await notifyBalanceFluctuations(createdRecords);
   } else if (formType === 'add-wallet') {
     const created = await ledgerStore.addWallet({
       name: String(fd.get('name') || ''),
@@ -1273,8 +1413,9 @@ document.addEventListener('submit', async (e) => {
       presetId: String(fd.get('presetId') || '') || null,
     });
     state.quickAdd.walletId = created.id;
-    showToast(t(lang, 'walletCreatedToast', { name: created.name }));
+    await refreshSnapshot();
     renderQuickAddModal(true);
+    showToast(t(lang, 'walletCreatedToast', { name: created.name }));
   } else if (formType === 'save-budget') {
     await ledgerStore.saveBudget({
       monthKey: 'default',
@@ -1310,7 +1451,7 @@ document.addEventListener('submit', async (e) => {
   }
 });
 
-// Keyboard shortcuts: 'N' to open Quick Add, Escape to close month menu, Calculator digits/operators
+// Keyboard shortcuts: 'N' to open Quick Add, Escape to close month menu
 document.addEventListener('keydown', (e) => {
   const activeTag = document.activeElement?.tagName;
   const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
@@ -1320,27 +1461,6 @@ document.addEventListener('keydown', (e) => {
     renderShell();
     document.querySelector('[data-action="toggle-month-menu"]')?.focus();
     return;
-  }
-
-  if (state.quickAdd.open && state.quickAdd.tab === 'calc' && !inTextField && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (/^[0-9+\-*/]$/.test(e.key)) {
-      e.preventDefault();
-      const mapped = e.key === '*' ? '×' : e.key === '/' ? '÷' : e.key;
-      state.quickAdd.calcExpr += mapped;
-      renderQuickAddModal();
-      return;
-    }
-    if (e.key === 'Backspace') {
-      e.preventDefault();
-      state.quickAdd.calcExpr = state.quickAdd.calcExpr.slice(0, -1);
-      renderQuickAddModal();
-      return;
-    }
-    if (e.key === 'Enter' && (activeTag !== 'BUTTON' || document.activeElement?.getAttribute('data-action') === 'qa-save')) {
-      e.preventDefault();
-      saveQuickAddCalc();
-      return;
-    }
   }
 
   if (
@@ -1391,12 +1511,44 @@ document.addEventListener('focusin', (e) => {
   });
 });
 
+async function handleIncomingShareParams() {
+  const params = new URLSearchParams(window.location.search);
+  const shareText = params.get('shareText');
+  const shareTitle = params.get('shareTitle');
+  const combined = [shareTitle, shareText].filter(Boolean).join('\n').trim();
+  if (!combined) return;
+
+  const chunks = splitPasteMessages(combined);
+  const createdRecords = [];
+  for (const chunk of chunks) {
+    const res = await ledgerStore.ingestRawNotification({
+      title: shareTitle || '',
+      body: chunk,
+    });
+    if (res.status === 'created' && res.record) {
+      createdRecords.push(res.record);
+    }
+  }
+
+  state.reviewTab = 'pending';
+  navigate('review', false);
+  if (createdRecords.length > 0) {
+    await notifyBalanceFluctuations(createdRecords);
+  }
+}
+
 // Boot Application
 (async () => {
   syncVisualViewport();
   await ledgerStore.init();
-  ledgerStore.subscribe(() => refreshSnapshot());
+  ledgerStore.subscribe(async (event) => {
+    await refreshSnapshot();
+    if (event?.type === 'notifications_pulled' && Array.isArray(event.records) && event.records.length > 0) {
+      await notifyBalanceFluctuations(event.records);
+    }
+  });
   await refreshSnapshot();
+  await handleIncomingShareParams();
   startSyncLifecycle();
   startDailyReminderLoop();
   if ('serviceWorker' in navigator) {

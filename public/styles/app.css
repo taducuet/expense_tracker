@@ -1284,40 +1284,6 @@ dialog.sheet-dialog::backdrop {
   display: block;
 }
 
-.keypad-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.key-btn {
-  min-height: 50px;
-  border-radius: var(--radius-box);
-  background: var(--md-sys-color-surface-container-high);
-  border: none;
-  font-family: var(--font-display);
-  font-size: 1.125rem;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  touch-action: manipulation;
-}
-
-.key-btn:active {
-  background: var(--md-sys-color-surface-container-highest);
-}
-
-.key-btn.op {
-  background: var(--md-sys-color-secondary-container);
-  color: var(--md-sys-color-on-secondary-container);
-}
-
-.key-btn.zero-multi {
-  font-size: 0.9375rem;
-  color: var(--ink-income);
-}
-
 .sheet-body--quick-add {
   gap: 8px;
   padding: 10px 16px calc(14px + var(--safe-bottom));
@@ -1339,7 +1305,8 @@ dialog.sheet-dialog::backdrop {
   font-size: 0.8125rem;
 }
 
-.sheet-body--quick-add .qa-smart-form {
+.sheet-body--quick-add .qa-smart-form,
+.sheet-body--quick-add .qa-manual-form {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1354,17 +1321,58 @@ dialog.sheet-dialog::backdrop {
   padding: 10px 12px;
 }
 
-.sheet-body--quick-add .qa-smart-form .btn {
+.sheet-body--quick-add .qa-smart-form .btn,
+.sheet-body--quick-add .qa-save-btn {
+  width: 100%;
   min-height: 44px;
 }
 
-.sheet-body--quick-add .calc-display {
-  padding: 8px 14px;
+.qa-amount-field {
+  display: flex;
+  flex-direction: column;
 }
 
-.sheet-body--quick-add .calc-value {
+.qa-amount-input-row {
+  background: var(--md-sys-color-surface-container-high);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-box);
+  padding: 8px 14px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  transition: border-color 120ms ease;
+}
+
+.qa-amount-input-row:focus-within {
+  border-color: var(--md-sys-color-primary);
+}
+
+.qa-amount-input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-family: var(--font-display);
   font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   line-height: 1.2;
+  text-align: right;
+  outline: none;
+}
+
+.qa-amount-input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.45;
+}
+
+.qa-amount-currency {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 800;
+  color: var(--md-sys-color-on-surface-variant);
+  flex-shrink: 0;
 }
 
 .sheet-body--quick-add .wallet-pills {
@@ -1392,24 +1400,6 @@ dialog.sheet-dialog::backdrop {
   padding: 8px 12px;
 }
 
-.sheet-body--quick-add .keypad-grid {
-  gap: 6px;
-}
-
-.sheet-body--quick-add .key-btn {
-  min-height: 44px;
-}
-
-.sheet-body--quick-add .qa-actions-row {
-  display: grid;
-  grid-template-columns: 1fr 2fr;
-  gap: 6px;
-}
-
-.sheet-body--quick-add .qa-actions-row .btn {
-  min-height: 44px;
-}
-
 @media (min-width: 768px) {
   dialog.sheet-dialog {
     margin: auto;
@@ -1432,7 +1422,8 @@ dialog.sheet-dialog::backdrop {
     padding: 0 10px;
   }
 
-  .sheet-body--quick-add .qa-smart-form {
+  .sheet-body--quick-add .qa-smart-form,
+  .sheet-body--quick-add .qa-manual-form {
     gap: 12px;
   }
 
@@ -1445,16 +1436,21 @@ dialog.sheet-dialog::backdrop {
     padding: 12px;
   }
 
-  .sheet-body--quick-add .qa-smart-form .btn {
+  .sheet-body--quick-add .qa-smart-form .btn,
+  .sheet-body--quick-add .qa-save-btn {
     min-height: 46px;
   }
 
-  .sheet-body--quick-add .calc-display {
-    padding: 12px 16px;
+  .qa-amount-input-row {
+    padding: 10px 16px;
   }
 
-  .sheet-body--quick-add .calc-value {
+  .qa-amount-input {
     font-size: 1.75rem;
+  }
+
+  .qa-amount-currency {
+    font-size: 1.25rem;
   }
 
   .sheet-body--quick-add .wallet-pills {
@@ -1472,22 +1468,6 @@ dialog.sheet-dialog::backdrop {
   .sheet-body--quick-add #qa-note-input {
     min-height: 48px;
     padding: 10px 14px;
-  }
-
-  .sheet-body--quick-add .keypad-grid {
-    gap: 8px;
-  }
-
-  .sheet-body--quick-add .key-btn {
-    min-height: 50px;
-  }
-
-  .sheet-body--quick-add .qa-actions-row {
-    gap: 8px;
-  }
-
-  .sheet-body--quick-add .qa-actions-row .btn {
-    min-height: 46px;
   }
 }
 
@@ -1508,7 +1488,9 @@ dialog.sheet-dialog::backdrop {
   box-shadow: var(--shadow-floating);
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  width: max-content;
   max-width: min(92vw, 480px);
 }
 

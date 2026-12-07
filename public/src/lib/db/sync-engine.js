@@ -9,14 +9,28 @@ import { ledgerStore } from './idb-store.js';
 
 let syncInFlight = false;
 let pollTimer = null;
-let syncStatus = { lastError: null, updatedAt: null };
+let syncStatus = {
+  lastError: null,
+  updatedAt: null,
+  webhookMode: null,
+  cloudConfigured: false,
+  lastPulledAt: null,
+  lastPullError: null,
+};
 
 export function getSyncStatus() {
   return { ...syncStatus };
 }
 
 export async function pullServerNotifications() {
-  if (typeof fetch === 'undefined' || !navigator.onLine) return { pulled: 0 };
+  if (typeof fetch === 'undefined' || !navigator.onLine) {
+    return {
+      pulled: 0,
+      createdRecords: [],
+      mode: syncStatus.webhookMode,
+      cloudConfigured: syncStatus.cloudConfigured,
+    };
+  }
   try {
     const settings = (await ledgerStore.getSnapshot()).settings;
     const headers = {};
@@ -24,10 +38,26 @@ export async function pullServerNotifications() {
       headers.Authorization = `Bearer ${settings.webhookSecret}`;
     }
     const res = await fetch('/api/ingest/notification', { headers });
-    if (!res.ok) return { pulled: 0 };
+    if (!res.ok) {
+      const prevMode = syncStatus.webhookMode;
+      const prevPullErr = syncStatus.lastPullError;
+      syncStatus = {
+        ...syncStatus,
+        webhookMode: 'unavailable',
+        cloudConfigured: false,
+        lastPullError: `HTTP ${res.status}`,
+      };
+      if (prevMode !== 'unavailable' || prevPullErr !== syncStatus.lastPullError) {
+        ledgerStore.notify({ type: 'sync_status', syncStatus });
+      }
+      return { pulled: 0, createdRecords: [], mode: 'unavailable', cloudConfigured: false };
+    }
+
     const data = await res.json();
     const items = Array.isArray(data?.items) ? data.items : [];
-    let pulled = 0;
+    const nextMode = data?.mode || 'memory';
+    const nextCloudConfigured = Boolean(data?.cloudConfigured);
+    const createdRecords = [];
 
     for (const item of items) {
       const result = await ledgerStore.ingestRawNotification({
@@ -36,13 +66,49 @@ export async function pullServerNotifications() {
         body: item.body || '',
         serverId: item.id || null,
       });
-      if (result.status === 'created') {
-        pulled++;
+      if (result.status === 'created' && result.record) {
+        createdRecords.push(result.record);
       }
     }
-    return { pulled };
-  } catch (_) {
-    return { pulled: 0 };
+
+    const metaChanged =
+      syncStatus.webhookMode !== nextMode ||
+      syncStatus.cloudConfigured !== nextCloudConfigured ||
+      syncStatus.lastPullError !== null;
+
+    syncStatus = {
+      ...syncStatus,
+      webhookMode: nextMode,
+      cloudConfigured: nextCloudConfigured,
+      lastPulledAt: new Date().toISOString(),
+      lastPullError: null,
+    };
+
+    if (metaChanged) {
+      ledgerStore.notify({ type: 'sync_status', syncStatus });
+    }
+    if (createdRecords.length > 0) {
+      ledgerStore.notify({ type: 'notifications_pulled', records: createdRecords });
+    }
+
+    return {
+      pulled: createdRecords.length,
+      createdRecords,
+      mode: nextMode,
+      cloudConfigured: nextCloudConfigured,
+    };
+  } catch (err) {
+    const prevMode = syncStatus.webhookMode;
+    syncStatus = {
+      ...syncStatus,
+      webhookMode: 'unavailable',
+      cloudConfigured: false,
+      lastPullError: err?.message || 'network',
+    };
+    if (prevMode !== 'unavailable') {
+      ledgerStore.notify({ type: 'sync_status', syncStatus });
+    }
+    return { pulled: 0, createdRecords: [], mode: 'unavailable', cloudConfigured: false };
   }
 }
 
@@ -116,7 +182,7 @@ export async function flushSupabaseOutbox() {
     await ledgerStore.updateSettings({ lastSyncedAt: new Date().toISOString() });
   }
   const prevErr = syncStatus.lastError;
-  syncStatus = { lastError: flushError, updatedAt: new Date().toISOString() };
+  syncStatus = { ...syncStatus, lastError: flushError, updatedAt: new Date().toISOString() };
   if (prevErr !== flushError) {
     ledgerStore.notify({ type: 'sync_status', syncStatus });
   }
@@ -124,11 +190,17 @@ export async function flushSupabaseOutbox() {
 }
 
 export async function runSyncCycle() {
-  if (syncInFlight) return;
+  if (syncInFlight) {
+    return {
+      pullResult: { pulled: 0, createdRecords: [] },
+      flushResult: { flushed: 0 },
+    };
+  }
   syncInFlight = true;
   try {
-    await pullServerNotifications();
-    await flushSupabaseOutbox();
+    const pullResult = await pullServerNotifications();
+    const flushResult = await flushSupabaseOutbox();
+    return { pullResult, flushResult };
   } finally {
     syncInFlight = false;
   }

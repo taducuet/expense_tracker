@@ -308,6 +308,67 @@ await test('Smart text matches "tech" to Techcombank, custom wallets, fallback &
   indexedDB.deleteDatabase(migDbName);
 });
 
+// 9. Real Android VCB Digibank & BIDV SmartBanking push notifications + SWIFT transfer pairing
+await test('Real VCB Digibank & BIDV SmartBanking push notifications parse & pair as transfer', async () => {
+  const realVcb = parseBankNotification({
+    app: 'VCB Digibank',
+    title: 'Thông báo VCB',
+    body: 'Số dư TK VCB 9973267521 +2,000 VND lúc 07-12-2026 10:02:22. Số dư 33,459 VND. Ref TA MINH DUC Chuyen tien#SP#020097048812071002222026ajkt261039.5389.73196.100222',
+  });
+  assert(realVcb !== null, 'Real VCB Digibank notification should parse');
+  assertEqual(realVcb.provider, 'vcb');
+  assertEqual(realVcb.walletId, 'wallet_vcb');
+  assertEqual(realVcb.accountMask, '9973267521');
+  assertEqual(realVcb.direction, 'in');
+  assertEqual(realVcb.amount, 2000);
+  assertEqual(realVcb.balanceAfter, 33459);
+  assertEqual(realVcb.occurredAt, '2026-12-07T10:02:22+07:00');
+  assertEqual(realVcb.cleanNote, 'TA MINH DUC Chuyen tien');
+
+  const bidvBody = [
+    'Thời gian giao dịch: 10:02 07/12/2026',
+    'Tài khoản thanh toán: 2152863578',
+    'Số tiền GD: -2,000 VND',
+    'Số dư cuối: 20,630 VND',
+    'Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. TA MINH DUC Chuyen tien-020097048812071002222026ajkt261039',
+    'Mã giao dịch: 8681boos-8EAN1NAfv',
+  ].join('\n');
+
+  const realBidv = parseBankNotification({
+    app: 'SmartBanking',
+    title: 'SmartBanking',
+    body: bidvBody,
+  });
+  assert(realBidv !== null, 'Real BIDV SmartBanking notification should parse');
+  assertEqual(realBidv.provider, 'bidv');
+  assertEqual(realBidv.walletId, 'wallet_bidv');
+  assertEqual(realBidv.accountMask, '2152863578');
+  assertEqual(realBidv.direction, 'out');
+  assertEqual(realBidv.amount, 2000);
+  assertEqual(realBidv.balanceAfter, 20630);
+  assertEqual(realBidv.occurredAt, '2026-12-07T10:02:00+07:00');
+
+  const singleHint = detectSingleSidedTransfer({ ...realBidv, rawBody: bidvBody });
+  assertEqual(singleHint.isSuggestedTransfer, true);
+  assertEqual(singleHint.suggestedTargetWalletId, 'wallet_vcb');
+
+  const pairDbName = `iet_pair_real_${Date.now()}`;
+  const store = new LocalLedgerStore(pairDbName);
+  await store.init();
+  const r1 = await store.ingestRawNotification({ app: 'SmartBanking', body: bidvBody });
+  const r2 = await store.ingestRawNotification({
+    app: 'VCB Digibank',
+    title: 'Thông báo VCB',
+    body: 'Số dư TK VCB 9973267521 +2,000 VND lúc 07-12-2026 10:02:22. Số dư 33,459 VND. Ref TA MINH DUC Chuyen tien#SP#020097048812071002222026ajkt261039.5389.73196.100222',
+  });
+  assertEqual(r1.status, 'created');
+  assertEqual(r2.status, 'created');
+  assertEqual(r2.paired, true);
+  assertEqual(r2.record.suggestedTargetWalletId, 'wallet_bidv');
+  store.db?.close();
+  indexedDB.deleteDatabase(pairDbName);
+});
+
 const passed = results.filter((r) => r.ok).length;
 const failed = results.filter((r) => !r.ok).length;
 

@@ -48,8 +48,12 @@ export function cleanBankNote(rawNote) {
   if (!rawNote) return '';
   let s = String(rawNote).trim();
   s = s.replace(/^MB-TKThe\s+[A-Z0-9]+_/i, '');
+  s = s.replace(/^SMB-TkThe\s*:?\s*[A-Z0-9*]+\s*,?\s*/i, '');
   s = s.replace(/^MBVCB\.\d+\.\d+\./i, '');
   s = s.replace(/^FT\d+\s*/i, '');
+  s = s.replace(/#SP#[^\s]+/gi, '');
+  s = s.replace(/\s*(?:Mã|Ma)\s*giao\s*dịch\s*:.*$/is, '');
+  s = s.replace(/-\d{12,}[A-Za-z0-9]*$/g, '');
   s = s.replace(/\s*-\s*CT$/i, '');
   s = s.replace(/\.\s*ND\s+[A-Z\s]{3,40}\s+(?=Chuyen tien)/i, ' - ');
   s = s.replace(/\s{2,}/g, ' ').replace(/^[.\-:\s]+|[.\-:\s]+$/g, '');
@@ -61,20 +65,67 @@ export function cleanBankNote(rawNote) {
  * Example:
  * "TK 215xxx3578 tai BIDV -600,000VND vao 18:17 29/11/2026. So du:22,630VND. ND: MB-TKThe PSP2607511900000418_TA MINH DUC, tai MoMo. ND TA MINH DUC Chuyen tien -CT"
  */
-function parseBidv(text) {
+function parseBidv(text, appHint = '') {
   const m = text.match(
-    /TK\s+([\dxX*]+)\s+tai\s+BIDV\s+([+-])\s*([\d.,]+)\s*VND\s+vao\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\.?\s*(?:So\s*du|SD)\s*:?\s*([\d.,]+)\s*VND\.?\s*(?:ND\s*:?\s*(.+))?/is
+    /TK\s+([\dxX*]+)\s+tai\s+BIDV\s+([+-])\s*([\d.,]+)\s*VND\s+(?:vao|vào|luc|lúc)\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\.?\s*(?:So\s*du|Số\s*dư|SD)\s*:?\s*([\d.,]+)\s*VND\.?\s*(?:(?:ND|Noi\s*dung|Nội\s*dung)\s*:?\s*(.+))?/is
   );
-  if (!m) return null;
-  const rawNote = (m[7] || '').trim();
+  if (m) {
+    const rawNote = (m[7] || '').trim();
+    return {
+      provider: 'bidv',
+      walletId: 'wallet_bidv',
+      accountMask: m[1],
+      direction: m[2] === '+' ? 'in' : 'out',
+      amount: parseBankAmount(m[3]),
+      balanceAfter: parseBankAmount(m[6]),
+      occurredAt: toVietnamIso(m[5], m[4]),
+      rawNote,
+      cleanNote: cleanBankNote(rawNote) || 'BIDV transaction',
+      parserUsed: 'regex',
+    };
+  }
+
+  const otherBankApp = /techcombank|\btcb\b|vietcombank|\bvcb\b|cake|vpbank|momo|viettel/i.test(appHint);
+  const isBidvSmartBanking =
+    !otherBankApp &&
+    (/bidv|smartbanking|smb-tkthe/i.test(`${appHint} ${text}`) ||
+      (/(?:Tài\s*khoản\s*thanh\s*toán|Tai\s*khoan\s*thanh\s*toan)/i.test(text) &&
+        /(?:Số\s*dư\s*cuối|So\s*du\s*cuoi)/i.test(text)));
+  if (!isBidvSmartBanking) return null;
+
+  const amtMatch = text.match(
+    /(?:Số\s*tiền\s*GD|So\s*tien\s*GD|Số\s*tiền|So\s*tien)\s*:?\s*([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i
+  );
+  if (!amtMatch) return null;
+
+  const balMatch = text.match(
+    /(?:Số\s*dư(?:\s*cuối|\s*khả\s*dụng)?|So\s*du(?:\s*cuoi|\s*kha\s*dung)?|SD)\s*:?\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i
+  );
+  const acctMatch = text.match(
+    /(?:Tài\s*khoản\s*thanh\s*toán|Tai\s*khoan\s*thanh\s*toan|Tài\s*khoản|TK)\s*:?\s*([\dxX*]+)/i
+  );
+  const dtMatch = text.match(
+    /(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s+(\d{1,2}:\d{2}(?::\d{2})?)/
+  );
+  const noteMatch = text.match(
+    /(?:Nội\s*dung(?:\s*giao\s*dịch)?|Noi\s*dung(?:\s*giao\s*dich)?|ND)\s*:?\s*([\s\S]+?)(?:\r?\n\s*(?:Mã\s*giao\s*dịch|Ma\s*giao\s*dich)\s*:|$)/i
+  );
+
+  const occurredAt = dtMatch
+    ? dtMatch[1]
+      ? toVietnamIso(dtMatch[2], dtMatch[1])
+      : toVietnamIso(dtMatch[3], dtMatch[4])
+    : new Date().toISOString();
+  const rawNote = (noteMatch?.[1] || '').trim();
+
   return {
     provider: 'bidv',
     walletId: 'wallet_bidv',
-    accountMask: m[1],
-    direction: m[2] === '+' ? 'in' : 'out',
-    amount: parseBankAmount(m[3]),
-    balanceAfter: parseBankAmount(m[6]),
-    occurredAt: toVietnamIso(m[5], m[4]),
+    accountMask: acctMatch ? acctMatch[1] : '',
+    direction: amtMatch[1] === '+' ? 'in' : 'out',
+    amount: parseBankAmount(amtMatch[2]),
+    balanceAfter: balMatch ? parseBankAmount(balMatch[1]) : null,
+    occurredAt,
     rawNote,
     cleanNote: cleanBankNote(rawNote) || 'BIDV transaction',
     parserUsed: 'regex',
@@ -87,21 +138,24 @@ function parseBidv(text) {
  * "SD TK 0011xxx1234 -150,000VND luc 03-12-2026 12:30:15. SD: 5,420,000VND. Ref MBVCB.12345.An trua"
  * "So du TK VCB 0011xxx1234 thay doi +25,000,000 VND luc 01/12/2026 09:00:00. So du: 30,000,000 VND. ND: Tra luong thang 12"
  */
-function parseVcb(text) {
-  if (!/(?:VCB|Vietcombank|SD\s+TK\s+\d)/i.test(text)) return null;
+function parseVcb(text, appHint = '') {
+  if (!/(?:VCB|Vietcombank|SD\s+TK\s+\d)/i.test(`${appHint} ${text}`)) return null;
+  if (/tai\s+BIDV|smartbanking/i.test(`${appHint} ${text}`)) return null;
   const m = text.match(
-    /(?:SD\s+TK(?:\s+VCB)?|TK(?:\s+VCB)?)\s*([\dxX*]+).*?([+-])\s*([\d.,]+)\s*(?:VND|đ).*?(?:luc|vào|vao)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s+(\d{1,2}:\d{2}(?::\d{2})?).*?(?:SD|So\s*du|Số\s*dư)\s*:?\s*([\d.,]+)\s*(?:VND|đ)\.?\s*(?:(?:Ref|ND|Noi\s*dung)\s*:?\s*(.+))?/is
+    /(?:(?:Số\s*dư|So\s*du|SD)\s+TK(?:\s+VCB)?|TK(?:\s+VCB)?)\s*([\dxX*]+).*?([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ).*?(?:lúc|luc|vào|vao)\s+(?:(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s+(\d{1,2}:\d{2}(?::\d{2})?)|(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})).*?(?:SD|So\s*du|Số\s*dư)\s*:?\s*([\d.,]+)\s*(?:VND|vnđ|đ)\.?\s*(?:(?:Ref|ND|Noi\s*dung|Nội\s*dung)\s*:?\s*(.+))?/is
   );
   if (!m) return null;
-  const rawNote = (m[7] || '').trim();
+  const datePart = m[4] || m[7];
+  const timePart = m[5] || m[6];
+  const rawNote = (m[9] || '').trim();
   return {
     provider: 'vcb',
     walletId: 'wallet_vcb',
     accountMask: m[1],
     direction: m[2] === '+' ? 'in' : 'out',
     amount: parseBankAmount(m[3]),
-    balanceAfter: parseBankAmount(m[6]),
-    occurredAt: toVietnamIso(m[4], m[5]),
+    balanceAfter: parseBankAmount(m[8]),
+    occurredAt: toVietnamIso(datePart, timePart),
     rawNote,
     cleanNote: cleanBankNote(rawNote) || 'Vietcombank transaction',
     parserUsed: 'regex',
@@ -271,14 +325,15 @@ function parseViettelMoney(text, appHint = '') {
 function parseGenericVnBank(text, appHint = '') {
   const amtMatch = text.match(/([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
   if (!amtMatch) return null;
-  const balMatch = text.match(/(?:Số\s*dư|So\s*du|SD)\s*:?\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
+  const balMatch = text.match(/(?:Số\s*dư(?:\s*(?:cuối|khả\s*dụng|ví))?|So\s*du(?:\s*(?:cuoi|kha\s*dung|vi))?|SD)\s*:?\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
   const dtMatch = text.match(/(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s+(\d{1,2}:\d{2}(?::\d{2})?)/);
-  const noteMatch = text.match(/(?:Nội\s*dung|Noi\s*dung|ND|Ref)\s*:?\s*(.+)$/is);
+  const noteMatch = text.match(/(?:Nội\s*dung(?:\s*giao\s*dịch)?|Noi\s*dung(?:\s*giao\s*dich)?|ND|Ref)\s*:?\s*([\s\S]+?)(?:\r?\n\s*(?:Mã\s*giao\s*dịch|Ma\s*giao\s*dich)\s*:|$)/i);
 
   const hint = `${appHint} ${text}`.toLowerCase();
   let walletId = 'wallet_bidv';
   let provider = 'generic';
-  if (hint.includes('vcb') || hint.includes('vietcombank')) { walletId = 'wallet_vcb'; provider = 'vcb'; }
+  if (hint.includes('bidv') || hint.includes('smartbanking')) { walletId = 'wallet_bidv'; provider = 'bidv'; }
+  else if (hint.includes('vcb') || hint.includes('vietcombank')) { walletId = 'wallet_vcb'; provider = 'vcb'; }
   else if (hint.includes('techcombank') || hint.includes('tcb')) { walletId = 'wallet_tcb'; provider = 'techcombank'; }
   else if (hint.includes('cake')) { walletId = 'wallet_cake'; provider = 'cake'; }
   else if (hint.includes('momo')) { walletId = 'wallet_momo'; provider = 'momo'; }
@@ -316,8 +371,8 @@ export function parseBankNotification(input) {
   if (!body) return null;
 
   return (
-    parseBidv(body) ||
-    parseVcb(body) ||
+    parseBidv(body, appHint) ||
+    parseVcb(body, appHint) ||
     parseTechcombank(body, appHint) ||
     parseCake(body, appHint) ||
     parseMomo(body, appHint) ||

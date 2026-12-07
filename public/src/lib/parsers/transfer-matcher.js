@@ -5,10 +5,10 @@
 const WALLET_HINT_PATTERNS = [
   { walletId: 'wallet_momo', regex: /\b(?:tai\s*momo|vi\s*momo|momo)\b/i },
   { walletId: 'wallet_viettel', regex: /\b(?:viettel\s*money|viettelpay|vi\s*viettel)\b/i },
-  { walletId: 'wallet_cake', regex: /\b(?:cake|vpbank\s*cake)\b/i },
-  { walletId: 'wallet_bidv', regex: /\b(?:bidv)\b/i },
-  { walletId: 'wallet_vcb', regex: /\b(?:vietcombank|vcb)\b/i },
-  { walletId: 'wallet_tcb', regex: /\b(?:techcombank|tcb)\b/i },
+  { walletId: 'wallet_cake', regex: /\b(?:cake|vpbank\s*cake|vpbkvvnx)\b/i },
+  { walletId: 'wallet_bidv', regex: /\b(?:bidv|bidvvnvx)\b/i },
+  { walletId: 'wallet_vcb', regex: /\b(?:vietcombank|vcb|bftvvnvx)\b/i },
+  { walletId: 'wallet_tcb', regex: /\b(?:techcombank|tcb|vtcbvnvx)\b/i },
 ];
 
 const TRANSFER_CUE_REGEX = /chuyen\s*tien|chuyển\s*tiền|nap\s*tien|nạp\s*tiền|nap\s*vi|nạp\s*ví|tai\s*momo|từ\s+(?:bidv|vcb|techcombank|cake)/i;

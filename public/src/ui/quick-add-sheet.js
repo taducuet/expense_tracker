@@ -1,6 +1,6 @@
 import { classifyTransactionInstant } from '../lib/classifier/auto-classify.js';
 import { DEFAULT_WALLETS } from '../lib/db/seed.js';
-import { evaluateCalcExpression, formatVnd } from '../lib/format/vnd.js';
+import { formatVnd } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { parseSmartText } from '../lib/parsers/smart-text.js';
 import { escapeHtml } from './dom.js';
@@ -88,7 +88,7 @@ export function renderQuickAddSheet(state) {
               <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
               <option value="savings">${escapeHtml(t(lang, 'walletTypeSavings'))}</option>
             </select>
-            <input class="input" name="openingBalance" type="number" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
+            <input class="input" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
           </div>
           <button type="submit" class="btn btn-primary">
             ${icon('plus', 18)}
@@ -105,10 +105,24 @@ export function renderQuickAddSheet(state) {
     ? quickAdd.toWalletId
     : otherWallets[0]?.id || null;
 
+  const rawDigits = String(quickAdd.calcExpr || '').replace(/\D/g, '').slice(0, 12);
+  const manualAmount = rawDigits ? parseInt(rawDigits, 10) : 0;
   const computedAmount =
     quickAdd.tab === 'smart'
       ? parseSmartText(quickAdd.smartText, wallets, activeWalletId)?.amount || 0
-      : evaluateCalcExpression(quickAdd.calcExpr) || 0;
+      : manualAmount;
+  const formattedAmountInput =
+    manualAmount > 0
+      ? formatVnd(manualAmount, lang, { showSymbol: false })
+      : rawDigits === '0'
+        ? '0'
+        : '';
+  const amountColorClass =
+    quickAdd.type === 'income'
+      ? 'text-income'
+      : quickAdd.type === 'transfer'
+        ? 'text-transfer'
+        : 'text-expense';
 
   let predictedCat = null;
   if (quickAdd.type !== 'transfer' && quickAdd.tab !== 'smart') {
@@ -169,105 +183,97 @@ export function renderQuickAddSheet(state) {
         </form>
       `
           : `
-        <div class="segmented" role="group" aria-label="${escapeHtml(t(lang, 'entryTypeLabel'))}">
-          <button type="button" aria-pressed="${quickAdd.type === 'expense' ? 'true' : 'false'}" class="${quickAdd.type === 'expense' ? 'active' : ''}" data-action="qa-type" data-type="expense">${quickAdd.type === 'expense' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeExpense'))}</span></button>
-          <button type="button" aria-pressed="${quickAdd.type === 'income' ? 'true' : 'false'}" class="${quickAdd.type === 'income' ? 'active' : ''}" data-action="qa-type" data-type="income">${quickAdd.type === 'income' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeIncome'))}</span></button>
-          <button type="button" aria-pressed="${quickAdd.type === 'transfer' ? 'true' : 'false'}" class="${quickAdd.type === 'transfer' ? 'active' : ''}" data-action="qa-type" data-type="transfer">${quickAdd.type === 'transfer' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeTransfer'))}</span></button>
-        </div>
-
-        <div class="calc-display">
-          <div class="calc-expr tabular">${escapeHtml(quickAdd.calcExpr || '0')}</div>
-          <div class="calc-value tabular ${quickAdd.type === 'income' ? 'text-income' : quickAdd.type === 'transfer' ? 'text-transfer' : 'text-expense'}">
-            ${escapeHtml(formatVnd(computedAmount, lang))}
+        <form data-form="manual-quick-add" class="qa-manual-form">
+          <div class="segmented" role="group" aria-label="${escapeHtml(t(lang, 'entryTypeLabel'))}">
+            <button type="button" aria-pressed="${quickAdd.type === 'expense' ? 'true' : 'false'}" class="${quickAdd.type === 'expense' ? 'active' : ''}" data-action="qa-type" data-type="expense">${quickAdd.type === 'expense' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeExpense'))}</span></button>
+            <button type="button" aria-pressed="${quickAdd.type === 'income' ? 'true' : 'false'}" class="${quickAdd.type === 'income' ? 'active' : ''}" data-action="qa-type" data-type="income">${quickAdd.type === 'income' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeIncome'))}</span></button>
+            <button type="button" aria-pressed="${quickAdd.type === 'transfer' ? 'true' : 'false'}" class="${quickAdd.type === 'transfer' ? 'active' : ''}" data-action="qa-type" data-type="transfer">${quickAdd.type === 'transfer' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeTransfer'))}</span></button>
           </div>
-        </div>
 
-        <div class="wallet-pills" role="group" aria-label="${escapeHtml(t(lang, 'walletLabel'))}">
-          ${wallets
-            .map(
-              (w) => `
-            <button type="button" aria-pressed="${activeWalletId === w.id ? 'true' : 'false'}" class="wallet-pill ${activeWalletId === w.id ? 'active' : ''}" data-action="qa-wallet" data-wallet-id="${escapeHtml(w.id)}">
-              ${activeWalletId === w.id ? icon('check', 14) : ''}
-              <span>${escapeHtml(w.name)}</span>
-            </button>
-          `
-            )
-            .join('')}
-        </div>
+          <div class="qa-amount-field">
+            <label class="field-label" for="qa-amount-input">${escapeHtml(t(lang, 'amountLabel'))}</label>
+            <div class="qa-amount-input-row">
+              <input
+                id="qa-amount-input"
+                class="qa-amount-input tabular ${amountColorClass}"
+                name="amount"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9.,]*"
+                enterkeyhint="done"
+                autocomplete="off"
+                data-action="qa-amount"
+                data-initial-focus
+                value="${escapeHtml(formattedAmountInput)}"
+                placeholder="0"
+              />
+              <span class="qa-amount-currency" aria-hidden="true">₫</span>
+            </div>
+          </div>
 
-        ${
-          quickAdd.type === 'transfer'
-            ? otherWallets.length === 0
-              ? `<div class="text-warning" style="font-size:0.8125rem;font-weight:600;">${escapeHtml(t(lang, 'needTwoWalletsTransfer'))}</div>`
-              : `<div style="display:flex;align-items:center;gap:8px;">
-                  <label for="qa-to-wallet" class="text-muted" style="font-size:12px;font-weight:700;white-space:nowrap;">${escapeHtml(t(lang, 'toWallet'))}:</label>
-                  <select id="qa-to-wallet" class="select" data-action="qa-to-wallet" style="min-height:38px;">
-                    ${otherWallets
+          <div class="wallet-pills" role="group" aria-label="${escapeHtml(t(lang, 'walletLabel'))}">
+            ${wallets
+              .map(
+                (w) => `
+              <button type="button" aria-pressed="${activeWalletId === w.id ? 'true' : 'false'}" class="wallet-pill ${activeWalletId === w.id ? 'active' : ''}" data-action="qa-wallet" data-wallet-id="${escapeHtml(w.id)}">
+                ${activeWalletId === w.id ? icon('check', 14) : ''}
+                <span>${escapeHtml(w.name)}</span>
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          ${
+            quickAdd.type === 'transfer'
+              ? otherWallets.length === 0
+                ? `<div class="text-warning" style="font-size:0.8125rem;font-weight:600;">${escapeHtml(t(lang, 'needTwoWalletsTransfer'))}</div>`
+                : `<div style="display:flex;align-items:center;gap:8px;">
+                    <label for="qa-to-wallet" class="text-muted" style="font-size:12px;font-weight:700;white-space:nowrap;">${escapeHtml(t(lang, 'toWallet'))}:</label>
+                    <select id="qa-to-wallet" class="select" data-action="qa-to-wallet" style="min-height:38px;">
+                      ${otherWallets
+                        .map(
+                          (w) => `<option value="${escapeHtml(w.id)}" ${activeToWalletId === w.id ? 'selected' : ''}>${escapeHtml(w.name)}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>`
+              : ''
+          }
+
+          <div>
+            <label class="sr-only" for="qa-note-input">${escapeHtml(t(lang, 'noteLabel'))}</label>
+            <input
+              id="qa-note-input"
+              class="input"
+              data-action="qa-note"
+              enterkeyhint="done"
+              value="${escapeHtml(quickAdd.note)}"
+              placeholder="${escapeHtml(notePlaceholderShort)}"
+            />
+          </div>
+
+          ${
+            quickAdd.type !== 'transfer' && predictedCat
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <label for="qa-cat-override" class="text-muted" style="font-size:12px;">${escapeHtml(t(lang, 'autoClassifiedHint'))}:</label>
+                  <select id="qa-cat-override" class="select" data-action="qa-cat-override" style="min-height:34px;width:auto;font-size:13px;padding:4px 10px;">
+                    ${snapshot.categories
+                      .filter((c) => c.type === quickAdd.type)
                       .map(
-                        (w) => `<option value="${escapeHtml(w.id)}" ${activeToWalletId === w.id ? 'selected' : ''}>${escapeHtml(w.name)}</option>`
+                        (c) => `<option value="${escapeHtml(c.id)}" ${c.id === predictedCat.id ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
                       )
                       .join('')}
                   </select>
                 </div>`
-            : ''
-        }
+              : ''
+          }
 
-        <div>
-          <label class="sr-only" for="qa-note-input">${escapeHtml(t(lang, 'noteLabel'))}</label>
-          <input
-            id="qa-note-input"
-            class="input"
-            data-action="qa-note"
-            value="${escapeHtml(quickAdd.note)}"
-            placeholder="${escapeHtml(notePlaceholderShort)}"
-          />
-        </div>
-
-        ${
-          quickAdd.type !== 'transfer' && predictedCat
-            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <label for="qa-cat-override" class="text-muted" style="font-size:12px;">${escapeHtml(t(lang, 'autoClassifiedHint'))}:</label>
-                <select id="qa-cat-override" class="select" data-action="qa-cat-override" style="min-height:34px;width:auto;font-size:13px;padding:4px 10px;">
-                  ${snapshot.categories
-                    .filter((c) => c.type === quickAdd.type)
-                    .map(
-                      (c) => `<option value="${escapeHtml(c.id)}" ${c.id === predictedCat.id ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
-                    )
-                    .join('')}
-                </select>
-              </div>`
-            : ''
-        }
-
-        <div class="keypad-grid">
-          <button type="button" class="key-btn" data-action="qa-key" data-key="7" data-initial-focus>7</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="8">8</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="9">9</button>
-          <button type="button" class="key-btn op" data-action="qa-key" data-key="÷">÷</button>
-
-          <button type="button" class="key-btn" data-action="qa-key" data-key="4">4</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="5">5</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="6">6</button>
-          <button type="button" class="key-btn op" data-action="qa-key" data-key="×">×</button>
-
-          <button type="button" class="key-btn" data-action="qa-key" data-key="1">1</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="2">2</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="3">3</button>
-          <button type="button" class="key-btn op" data-action="qa-key" data-key="-">-</button>
-
-          <button type="button" class="key-btn zero-multi" data-action="qa-key" data-key="000">000</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="0">0</button>
-          <button type="button" class="key-btn" data-action="qa-key" data-key="DEL" aria-label="Backspace">${icon('backspace', 18)}</button>
-          <button type="button" class="key-btn op" data-action="qa-key" data-key="+">+</button>
-        </div>
-
-        <div class="qa-actions-row">
-          <button type="button" class="key-btn zero-multi" data-action="qa-key" data-key="0000">0000</button>
-          <button type="button" class="btn btn-primary" data-action="qa-save" ${saveDisabled ? 'disabled' : ''}>
+          <button type="submit" class="btn btn-primary qa-save-btn" data-role="manual-submit" ${saveDisabled ? 'disabled' : ''}>
             ${icon('check', 18)}
             <span>${escapeHtml(t(lang, 'saveTransaction'))}</span>
           </button>
-        </div>
+        </form>
       `
       }
     </div>

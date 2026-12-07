@@ -67,10 +67,19 @@ export default async function handler(req, res) {
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const userId = process.env.APP_OWNER_USER_ID;
+  const cloudConfigured = Boolean(supabaseUrl && serviceKey && userId);
+  const memoryInbox = (globalThis.__ietMemoryInbox ||= []);
 
   if (req.method === 'GET') {
-    if (!supabaseUrl || !serviceKey || !userId) {
-      return res.status(200).json({ items: [], mode: 'local' });
+    if (!cloudConfigured) {
+      const items = memoryInbox.map(({ id, app, title, body, receivedAt }) => ({
+        id,
+        app,
+        title,
+        body,
+        receivedAt,
+      }));
+      return res.status(200).json({ items, mode: 'memory', cloudConfigured: false });
     }
     const r = await fetch(
       `${supabaseUrl}/rest/v1/notification_records?user_id=eq.${encodeURIComponent(userId)}&order=occurred_at.desc&limit=50`,
@@ -84,7 +93,7 @@ export default async function handler(req, res) {
       body: row.raw_body,
       receivedAt: row.created_at,
     }));
-    return res.status(200).json({ items, mode: 'supabase' });
+    return res.status(200).json({ items, mode: 'supabase', cloudConfigured: true });
   }
 
   if (req.method !== 'POST') {
@@ -113,7 +122,8 @@ export default async function handler(req, res) {
   const transferHint = detectSingleSidedTransfer({ ...parsed, rawBody });
 
   // Always record ONLY into `notification_records` (status = 'pending'), NEVER `transactions`
-  if (supabaseUrl && serviceKey && userId) {
+  let persisted = false;
+  if (cloudConfigured) {
     const id = `nrec_${crypto.randomUUID()}`;
     const recordPayload = {
       id,
@@ -137,11 +147,12 @@ export default async function handler(req, res) {
       status: 'pending',
     };
 
-    await fetch(`${supabaseUrl}/rest/v1/notification_records`, {
+    const insertRes = await fetch(`${supabaseUrl}/rest/v1/notification_records`, {
       method: 'POST',
       headers: { ...supabaseHeaders(serviceKey), Prefer: 'resolution=ignore-duplicates' },
       body: JSON.stringify(recordPayload),
     });
+    persisted = insertRes.ok;
 
     if (parsed.balanceAfter !== null && parsed.balanceAfter !== undefined) {
       await fetch(
@@ -156,11 +167,28 @@ export default async function handler(req, res) {
         }
       );
     }
+  } else {
+    if (!memoryInbox.some((entry) => entry.dedupeHash === dedupeHash)) {
+      memoryInbox.unshift({
+        id: `mem_${crypto.randomUUID()}`,
+        app: app || parsed.provider,
+        title,
+        body: rawBody,
+        dedupeHash,
+        receivedAt: new Date().toISOString(),
+      });
+      if (memoryInbox.length > 50) {
+        memoryInbox.length = 50;
+      }
+    }
   }
 
   return res.status(200).json({
     ok: true,
     status: 'pending',
+    persisted,
+    mode: cloudConfigured ? 'supabase' : 'memory',
+    cloudConfigured,
     dedupeHash,
     parsed,
     transferHint,

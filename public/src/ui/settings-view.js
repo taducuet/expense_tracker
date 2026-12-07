@@ -3,12 +3,42 @@ import { escapeHtml } from './dom.js';
 import { icon } from './icons.js';
 
 export function renderSettingsView(state) {
-  const { snapshot } = state;
+  const { snapshot, syncStatus } = state;
   const lang = snapshot.settings.language || 'vi';
   const settings = snapshot.settings;
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app.vercel.app';
   const learnedRules = snapshot.rules.filter((r) => r.source === 'user_learned' || r.source === 'ai_cached');
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
+
+  const notifPermission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  const notifBadgeClass =
+    notifPermission === 'granted'
+      ? 'badge-income'
+      : notifPermission === 'denied'
+        ? 'badge-expense'
+        : 'badge-warning';
+  const notifBadgeText =
+    notifPermission === 'granted'
+      ? t(lang, 'notifStatusGranted')
+      : notifPermission === 'denied'
+        ? t(lang, 'notifStatusDenied')
+        : notifPermission === 'unsupported'
+          ? t(lang, 'notifStatusUnsupported')
+          : t(lang, 'notifStatusDefault');
+
+  const webhookMode = syncStatus?.webhookMode;
+  const webhookBadgeClass =
+    webhookMode === 'supabase'
+      ? 'badge-income'
+      : webhookMode === 'memory'
+        ? 'badge-warning'
+        : 'badge-muted';
+  const webhookBadgeText =
+    webhookMode === 'supabase'
+      ? t(lang, 'webhookStatusSupabase')
+      : webhookMode === 'memory'
+        ? t(lang, 'webhookStatusMemory')
+        : t(lang, 'webhookStatusOffline');
 
   const macroDroidPayload = JSON.stringify(
     {
@@ -47,6 +77,7 @@ export function renderSettingsView(state) {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">${escapeHtml(t(lang, 'reminderSection'))}</h2>
+          <span class="badge ${notifBadgeClass}" data-role="notif-status">${icon('bell', 13)} ${escapeHtml(notifBadgeText)}</span>
         </div>
         <form data-form="save-reminder" style="display:flex;flex-direction:column;gap:12px;">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;font-weight:600;">
@@ -69,7 +100,10 @@ export function renderSettingsView(state) {
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">${escapeHtml(t(lang, 'macrodroidSection'))}</h2>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 class="card-title">${escapeHtml(t(lang, 'macrodroidSection'))}</h2>
+            <span class="badge ${webhookBadgeClass}" data-role="webhook-status">${escapeHtml(webhookBadgeText)}</span>
+          </div>
           <p class="text-muted" style="margin:4px 0 0;font-size:13px;">${escapeHtml(t(lang, 'macrodroidDesc'))}</p>
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-action="simulate-bidv">
@@ -77,6 +111,12 @@ export function renderSettingsView(state) {
           <span>${escapeHtml(t(lang, 'simulateBidvBtn'))}</span>
         </button>
       </div>
+
+      ${
+        webhookMode === 'memory'
+          ? `<div class="alert-banner" style="margin:8px 0 12px;font-size:0.8125rem;">${escapeHtml(t(lang, 'webhookStatusMemoryHint'))}</div>`
+          : ''
+      }
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:10px;">
         <div>
@@ -91,8 +131,8 @@ export function renderSettingsView(state) {
           <div class="text-muted" style="font-size:12px;margin-top:6px;">
             ${
               lang === 'vi'
-                ? 'Trigger trên Samsung S23+: Notification Received + SMS Received từ BIDV SmartBanking, VCB Digibank, Techcombank, Cake, MoMo, Viettel Money.'
-                : 'Trigger on Samsung S23+: Notification Received + SMS Received from BIDV, VCB, Techcombank, Cake, MoMo, Viettel Money.'
+                ? 'Trigger trên Samsung S23+: Notification Received + SMS Received từ SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Ngoài ra có thể bấm Chia sẻ thông báo -> Sổ Thu Chi.'
+                : 'Trigger on Samsung S23+: Notification Received + SMS Received from SmartBanking (BIDV), VCB Digibank, Techcombank, Cake, MoMo, Viettel Money. Or Share notification text -> LedgerVND.'
             }
           </div>
         </div>
