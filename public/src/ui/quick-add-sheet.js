@@ -5,6 +5,48 @@ import { parseSmartText } from '../lib/parsers/smart-text.js';
 import { escapeHtml } from './dom.js';
 import { icon } from './icons.js';
 
+export function renderSmartQuickAddPreview(state) {
+  const { snapshot, quickAdd } = state;
+  const lang = snapshot.settings.language || 'vi';
+  const wallets = snapshot.wallets.filter((w) => !w.isArchived);
+  const smartPreview = parseSmartText(quickAdd.smartText, wallets, quickAdd.walletId);
+  const hasAmount = Boolean(smartPreview && smartPreview.amount);
+
+  if (!hasAmount) {
+    return {
+      hasAmount: false,
+      html: `<div class="text-muted" style="font-size:13px;">${escapeHtml(t(lang, 'smartTextPreviewEmpty'))}</div>`,
+    };
+  }
+
+  const smartWallet = wallets.find((w) => w.id === smartPreview.walletId) || null;
+  const catId = classifyTransactionInstant(
+    smartPreview.cleanNote,
+    smartPreview.type,
+    snapshot.rules,
+    snapshot.categories
+  ).categoryId;
+  const predictedCat = snapshot.categories.find((c) => c.id === catId) || null;
+
+  return {
+    hasAmount: true,
+    html: `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <span class="tabular ${smartPreview.type === 'income' ? 'text-income' : 'text-expense'}" style="font-size:20px;font-weight:800;">
+          ${smartPreview.type === 'income' ? '+' : '-'}${escapeHtml(formatVnd(smartPreview.amount, lang))}
+        </span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <span class="badge badge-muted">${escapeHtml(smartWallet?.name || '')}</span>
+          ${
+            predictedCat
+              ? `<span class="badge badge-transfer">${escapeHtml(lang === 'vi' ? predictedCat.nameVi : predictedCat.nameEn)}</span>`
+              : ''
+          }
+        </div>
+      </div>
+      <div class="text-secondary" style="font-size:13px;margin-top:6px;">${escapeHtml(smartPreview.cleanNote)}</div>`,
+  };
+}
+
 export function renderQuickAddSheet(state) {
   const { snapshot, quickAdd } = state;
   const lang = snapshot.settings.language || 'vi';
@@ -16,30 +58,21 @@ export function renderQuickAddSheet(state) {
       : evaluateCalcExpression(quickAdd.calcExpr) || 0;
 
   let predictedCat = null;
-  if (quickAdd.type !== 'transfer') {
-    const activeNote =
-      quickAdd.tab === 'smart'
-        ? parseSmartText(quickAdd.smartText, wallets, quickAdd.walletId)?.cleanNote || ''
-        : quickAdd.note;
-    const activeType =
-      quickAdd.tab === 'smart'
-        ? parseSmartText(quickAdd.smartText, wallets, quickAdd.walletId)?.type || quickAdd.type
-        : quickAdd.type;
+  if (quickAdd.type !== 'transfer' && quickAdd.tab !== 'smart') {
     const catId =
       quickAdd.overrideCategoryId ||
-      classifyTransactionInstant(activeNote, activeType, snapshot.rules, snapshot.categories).categoryId;
+      classifyTransactionInstant(quickAdd.note, quickAdd.type, snapshot.rules, snapshot.categories).categoryId;
     predictedCat = snapshot.categories.find((c) => c.id === catId) || null;
   }
 
-  const smartPreview = quickAdd.tab === 'smart' ? parseSmartText(quickAdd.smartText, wallets, quickAdd.walletId) : null;
-  const smartWallet = smartPreview ? wallets.find((w) => w.id === smartPreview.walletId) : null;
+  const smartPreviewState = quickAdd.tab === 'smart' ? renderSmartQuickAddPreview(state) : null;
   const notePlaceholderShort =
     lang === 'vi' ? 'Ghi chú (VD: cà phê, ăn trưa, xăng...)' : 'Note (e.g. coffee, lunch, grab...)';
 
   return `
-    <div class="sheet-body">
+    <div class="sheet-body sheet-body--quick-add">
       <div class="sheet-drag-handle" aria-hidden="true"></div>
-      <div class="card-header" style="margin-bottom:0;">
+      <div class="card-header qa-header" style="margin-bottom:0;">
         <h2 id="quick-add-title" class="card-title">${escapeHtml(t(lang, 'quickAddTitle'))}</h2>
         <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
       </div>
@@ -71,27 +104,10 @@ export function renderQuickAddSheet(state) {
               placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
             />
           </div>
-          <div class="card" style="padding:12px;background:var(--bg-elevated);">
-            ${
-              smartPreview && smartPreview.amount
-                ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                    <span class="tabular ${smartPreview.type === 'income' ? 'text-income' : 'text-expense'}" style="font-size:20px;font-weight:800;">
-                      ${smartPreview.type === 'income' ? '+' : '-'}${escapeHtml(formatVnd(smartPreview.amount, lang))}
-                    </span>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <span class="badge badge-muted">${escapeHtml(smartWallet?.name || '')}</span>
-                      ${
-                        predictedCat
-                          ? `<span class="badge badge-transfer">${escapeHtml(lang === 'vi' ? predictedCat.nameVi : predictedCat.nameEn)}</span>`
-                          : ''
-                      }
-                    </div>
-                  </div>
-                  <div class="text-secondary" style="font-size:13px;margin-top:6px;">${escapeHtml(smartPreview.cleanNote)}</div>`
-                : `<div class="text-muted" style="font-size:13px;">${escapeHtml(t(lang, 'smartTextPreviewEmpty'))}</div>`
-            }
+          <div class="card" data-role="smart-preview" style="padding:12px;background:var(--bg-elevated);">
+            ${smartPreviewState.html}
           </div>
-          <button type="submit" class="btn btn-primary" ${!smartPreview?.amount ? 'disabled' : ''}>
+          <button type="submit" class="btn btn-primary" data-role="smart-submit" ${!smartPreviewState.hasAmount ? 'disabled' : ''}>
             ${icon('check', 18)}
             <span>${escapeHtml(t(lang, 'saveTransaction'))}</span>
           </button>
@@ -190,7 +206,7 @@ export function renderQuickAddSheet(state) {
           <button type="button" class="key-btn op" data-action="qa-key" data-key="+">+</button>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px;">
+        <div class="qa-actions-row">
           <button type="button" class="key-btn zero-multi" data-action="qa-key" data-key="0000">0000</button>
           <button type="button" class="btn btn-primary" data-action="qa-save" ${computedAmount <= 0 ? 'disabled' : ''}>
             ${icon('check', 18)}

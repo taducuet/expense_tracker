@@ -1,3 +1,4 @@
+import { classifyTransactionInstant } from './lib/classifier/auto-classify.js';
 import { ledgerStore } from './lib/db/idb-store.js';
 import { getSyncStatus, runSyncCycle, startSyncLifecycle } from './lib/db/sync-engine.js';
 import { evaluateCalcExpression, formatVnd } from './lib/format/vnd.js';
@@ -9,7 +10,7 @@ import { renderAnalyticsView } from './ui/analytics-view.js';
 import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
-import { renderQuickAddSheet } from './ui/quick-add-sheet.js';
+import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewView } from './ui/review-view.js';
 import { renderSettingsView } from './ui/settings-view.js';
 import { renderWalletsPlanView } from './ui/wallets-plan-view.js';
@@ -546,11 +547,36 @@ function renderQuickAddModal(moveInitialFocus = false) {
 
   const wasOpen = quickAddDialog.open;
   const focusSaved = wasOpen && !moveInitialFocus ? captureFocusState(quickAddDialog) : null;
+  const prevBody = wasOpen && !moveInitialFocus ? quickAddDialog.querySelector('.sheet-body') : null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+  const prevPills = wasOpen && !moveInitialFocus ? quickAddDialog.querySelector('.wallet-pills') : null;
+  const prevWalletScrollLeft = prevPills ? prevPills.scrollLeft : null;
+
   quickAddDialog.innerHTML = renderQuickAddSheet(effectiveState());
 
   if (!wasOpen) {
     quickAddDialog.showModal();
   }
+
+  const nextBody = quickAddDialog.querySelector('.sheet-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
+
+  const nextPills = quickAddDialog.querySelector('.wallet-pills');
+  if (nextPills) {
+    if (prevWalletScrollLeft !== null) {
+      nextPills.scrollLeft = prevWalletScrollLeft;
+    } else {
+      const activePill = nextPills.querySelector('.wallet-pill.active');
+      if (activePill) {
+        const containerRect = nextPills.getBoundingClientRect();
+        const pillRect = activePill.getBoundingClientRect();
+        nextPills.scrollLeft += pillRect.left + pillRect.width / 2 - (containerRect.left + containerRect.width / 2);
+      }
+    }
+  }
+
   if (!wasOpen || moveInitialFocus) {
     const initialEl = quickAddDialog.querySelector('[data-initial-focus]') || quickAddDialog.querySelector('button, input, select');
     initialEl?.focus({ preventScroll: true });
@@ -980,10 +1006,27 @@ document.addEventListener('input', (e) => {
   const action = e.target.getAttribute('data-action');
   if (action === 'qa-note') {
     state.quickAdd.note = e.target.value;
-    renderQuickAddModal();
+    if (state.quickAdd.type !== 'transfer' && !state.quickAdd.overrideCategoryId && state.snapshot) {
+      const catSelect = quickAddDialog?.querySelector('#qa-cat-override');
+      if (catSelect) {
+        const predicted = classifyTransactionInstant(
+          state.quickAdd.note,
+          state.quickAdd.type,
+          state.snapshot.rules,
+          state.snapshot.categories
+        );
+        if (predicted?.categoryId) catSelect.value = predicted.categoryId;
+      }
+    }
   } else if (action === 'qa-smart-input') {
     state.quickAdd.smartText = e.target.value;
-    renderQuickAddModal();
+    if (state.snapshot && quickAddDialog) {
+      const previewState = renderSmartQuickAddPreview(effectiveState());
+      const previewEl = quickAddDialog.querySelector('[data-role="smart-preview"]');
+      const submitBtn = quickAddDialog.querySelector('[data-role="smart-submit"]');
+      if (previewEl) previewEl.innerHTML = previewState.html;
+      if (submitBtn) submitBtn.disabled = !previewState.hasAmount;
+    }
   } else if (action === 'inline-cash-input') {
     state.inlineCashText = e.target.value;
     if (state.inlineCashError) {
