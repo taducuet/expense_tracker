@@ -58,12 +58,21 @@ jobs:
           path: SoThuChi-Android.apk
           retention-days: 30
 
+      - name: Update android-latest tag to current commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f android-latest "${{ github.sha }}"
+          git push -f origin refs/tags/android-latest
+
       - name: Publish latest APK release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: Sổ Thu Chi Android APK (Latest)
+          target_commitish: ${{ github.sha }}
+          name: Sổ Thu Chi Android APK (v1.0.1 • build #${{ github.run_number }})
           body: |
-            Signed release Android APK wrapping Sổ Thu Chi with adaptive icon + native `NotificationListenerService` for Vietnamese bank & e-wallet alerts (`BIDV SmartBanking`, `VCB Digibank`, `Techcombank`, `Cake`, `MoMo`, `Viettel Money`).
+            Signed release Android APK built from commit `${{ github.sha }}`.
+            Adaptive icon + native `NotificationListenerService` for Vietnamese bank & e-wallet alerts (`BIDV SmartBanking`, `VCB Digibank`, `Techcombank`, `Cake`, `MoMo`, `Viettel Money`).
           files: SoThuChi-Android.apk
           make_latest: true
