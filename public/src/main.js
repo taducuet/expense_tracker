@@ -85,13 +85,37 @@ const state = {
     tab: 'calc',
     type: 'expense',
     calcExpr: '',
-    walletId: 'wallet_cash',
-    toWalletId: 'wallet_momo',
+    walletId: null,
+    toWalletId: null,
     note: '',
     overrideCategoryId: null,
     smartText: '',
   },
 };
+
+function syncVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const keyboardInset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
+  document.documentElement.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
+}
+
+function syncQuickAddWallets() {
+  const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+  if (activeWallets.length === 0) {
+    state.quickAdd.walletId = null;
+    state.quickAdd.toWalletId = null;
+    return;
+  }
+  if (!state.quickAdd.walletId || !activeWallets.some((w) => w.id === state.quickAdd.walletId)) {
+    state.quickAdd.walletId = activeWallets[0].id;
+  }
+  const others = activeWallets.filter((w) => w.id !== state.quickAdd.walletId);
+  if (!state.quickAdd.toWalletId || !others.some((w) => w.id === state.quickAdd.toWalletId)) {
+    state.quickAdd.toWalletId = others[0]?.id || null;
+  }
+}
 
 let shellRoot = null;
 let quickAddDialog = null;
@@ -613,6 +637,8 @@ function openQuickAdd(openerEl = null) {
   else if (document.activeElement && document.activeElement !== document.body) {
     lastDialogOpener = document.activeElement;
   }
+  syncQuickAddWallets();
+  syncVisualViewport();
   state.quickAdd.open = true;
   renderQuickAddModal(true);
 }
@@ -627,6 +653,7 @@ function closeQuickAdd() {
 function openPasteModal(openerEl = null) {
   state.monthMenuOpen = false;
   if (openerEl) lastDialogOpener = openerEl;
+  syncVisualViewport();
   state.pasteError = '';
   state.showPasteModal = true;
   renderPasteModalDialog();
@@ -643,6 +670,7 @@ function closePasteModal() {
 function openTxDetail(txId, openerEl = null) {
   state.monthMenuOpen = false;
   if (openerEl) lastDialogOpener = openerEl;
+  syncVisualViewport();
   state.selectedTxId = txId;
   renderTxDetailModal();
 }
@@ -664,6 +692,7 @@ function renderAll() {
 
 async function refreshSnapshot() {
   state.snapshot = await ledgerStore.getSnapshot();
+  syncQuickAddWallets();
   renderAll();
 }
 
@@ -678,6 +707,14 @@ async function commitPendingDelete() {
 async function saveQuickAddCalc() {
   const amount = evaluateCalcExpression(state.quickAdd.calcExpr);
   if (!amount || amount <= 0) return;
+  syncQuickAddWallets();
+  if (!state.quickAdd.walletId) return;
+  if (
+    state.quickAdd.type === 'transfer' &&
+    (!state.quickAdd.toWalletId || state.quickAdd.toWalletId === state.quickAdd.walletId)
+  ) {
+    return;
+  }
   const lang = state.snapshot?.settings?.language || 'vi';
   const tx = await ledgerStore.addManualTransaction({
     type: state.quickAdd.type,
@@ -949,6 +986,28 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'toggle-add-wallet') {
     state.showAddWallet = !state.showAddWallet;
     renderShell();
+  } else if (action === 'go-create-wallet') {
+    state.showAddWallet = true;
+    navigate('wallets');
+    requestAnimationFrame(() => document.getElementById('add-wallet-name')?.focus());
+  } else if (action === 'fill-wallet-preset') {
+    const form = actionEl.closest('form');
+    if (form) {
+      const nameInput = form.querySelector('input[name="name"]');
+      const typeSelect = form.querySelector('select[name="type"]');
+      const presetInput = form.querySelector('input[name="presetId"]');
+      const balanceInput = form.querySelector('input[name="openingBalance"]');
+      if (nameInput) nameInput.value = actionEl.getAttribute('data-preset-name') || '';
+      if (typeSelect) typeSelect.value = actionEl.getAttribute('data-preset-type') || 'bank';
+      if (presetInput) presetInput.value = actionEl.getAttribute('data-preset-id') || '';
+      (balanceInput || form.querySelector('button[type="submit"]'))?.focus();
+    }
+  } else if (action === 'remove-wallet') {
+    const walletId = actionEl.getAttribute('data-wallet-id');
+    const res = await ledgerStore.deleteOrArchiveWallet(walletId);
+    if (res?.wallet) {
+      showToast(t(lang, 'walletRemovedToast', { name: res.wallet.name }));
+    }
   } else if (action === 'edit-opening') {
     const walletId = actionEl.getAttribute('data-wallet-id');
     const wallet = state.snapshot.wallets.find((w) => w.id === walletId);
@@ -1049,6 +1108,11 @@ document.addEventListener('input', (e) => {
         note: e.target.value,
       };
     }
+  } else if (
+    e.target.matches('form[data-form="add-wallet"] input[name="name"], form[data-form="quick-create-wallet"] input[name="name"]')
+  ) {
+    const presetInput = e.target.closest('form')?.querySelector('input[name="presetId"]');
+    if (presetInput) presetInput.value = '';
   }
 });
 
@@ -1114,7 +1178,7 @@ document.addEventListener('submit', async (e) => {
   if (formType === 'smart-quick-add') {
     const raw = String(fd.get('smartText') || '');
     const parsed = parseSmartText(raw, state.snapshot.wallets, state.quickAdd.walletId);
-    if (!parsed || !parsed.amount) return;
+    if (!parsed || !parsed.amount || !parsed.walletId) return;
     const tx = await ledgerStore.addManualTransaction({
       type: parsed.type,
       amount: parsed.amount,
@@ -1135,6 +1199,12 @@ document.addEventListener('submit', async (e) => {
       state.inlineCashError = t(lang, 'inlineCashError');
       renderShell();
       document.getElementById('inline-cash-input')?.focus();
+      return;
+    }
+    if (!parsed.walletId) {
+      state.showAddWallet = true;
+      navigate('wallets');
+      showToast(t(lang, 'needWalletForQuickAdd'));
       return;
     }
     state.inlineCashText = '';
@@ -1185,13 +1255,26 @@ document.addEventListener('submit', async (e) => {
     renderShell();
     showToast(lang === 'vi' ? `Đã trích xuất ${created} bản ghi chờ duyệt` : `Staged ${created} pending record(s)`);
   } else if (formType === 'add-wallet') {
-    await ledgerStore.addWallet({
+    const created = await ledgerStore.addWallet({
       name: String(fd.get('name') || ''),
       type: String(fd.get('type') || 'bank'),
       openingBalance: Number(fd.get('openingBalance') || 0),
+      presetId: String(fd.get('presetId') || '') || null,
     });
+    if (!state.quickAdd.walletId) state.quickAdd.walletId = created.id;
     state.showAddWallet = false;
     renderShell();
+    showToast(t(lang, 'walletCreatedToast', { name: created.name }));
+  } else if (formType === 'quick-create-wallet') {
+    const created = await ledgerStore.addWallet({
+      name: String(fd.get('name') || ''),
+      type: String(fd.get('type') || 'bank'),
+      openingBalance: Number(fd.get('openingBalance') || 0),
+      presetId: String(fd.get('presetId') || '') || null,
+    });
+    state.quickAdd.walletId = created.id;
+    showToast(t(lang, 'walletCreatedToast', { name: created.name }));
+    renderQuickAddModal(true);
   } else if (formType === 'save-budget') {
     await ledgerStore.saveBudget({
       monthKey: 'default',
@@ -1200,11 +1283,14 @@ document.addEventListener('submit', async (e) => {
     });
     form.reset();
   } else if (formType === 'add-recurring') {
+    const firstActiveWallet = state.snapshot.wallets.find((w) => !w.isArchived)?.id || '';
+    const selectedWalletId = String(fd.get('walletId') || firstActiveWallet);
+    if (!selectedWalletId) return;
     await ledgerStore.saveRecurringRule({
       title: String(fd.get('title') || ''),
       amount: Number(fd.get('amount') || 0),
       type: String(fd.get('type') || 'expense'),
-      walletId: String(fd.get('walletId') || 'wallet_bidv'),
+      walletId: selectedWalletId,
       dayOfMonth: Number(fd.get('dayOfMonth') || 1),
     });
     form.reset();
@@ -1288,8 +1374,26 @@ window.addEventListener('popstate', () => {
   renderShell();
 });
 
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncVisualViewport);
+  window.visualViewport.addEventListener('scroll', syncVisualViewport);
+}
+
+document.addEventListener('focusin', (e) => {
+  const target = e.target;
+  if (!target || !['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+  if (!target.closest('dialog.sheet-dialog')) return;
+  syncVisualViewport();
+  requestAnimationFrame(() => {
+    if (document.contains(target)) {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  });
+});
+
 // Boot Application
 (async () => {
+  syncVisualViewport();
   await ledgerStore.init();
   ledgerStore.subscribe(() => refreshSnapshot());
   await refreshSnapshot();

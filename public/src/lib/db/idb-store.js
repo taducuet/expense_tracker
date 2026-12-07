@@ -7,13 +7,41 @@ import {
   DEFAULT_BUDGETS,
   DEFAULT_CATEGORIES,
   DEFAULT_CATEGORY_RULES,
-  DEFAULT_RECURRING_RULES,
   DEFAULT_SETTINGS,
   DEFAULT_WALLETS,
 } from './seed.js';
 import { parseBankNotification } from '../parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
 import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
+
+function normalizeWalletName(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+const PRESET_ALIASES_FOR_WALLET = {
+  wallet_bidv: ['bidv'],
+  wallet_vcb: ['vcb', 'vietcombank'],
+  wallet_tcb: ['techcombank', 'tcb', 'techcom', 'tech'],
+  wallet_cake: ['cake', 'cake by vpbank', 'vpbank'],
+  wallet_momo: ['momo', 'vi momo'],
+  wallet_viettel: ['viettel money', 'viettelpay', 'viettel'],
+  wallet_cash: ['tien mat', 'cash', 'tien mat cash'],
+};
+
+const TYPE_DEFAULT_COLORS = {
+  bank: '#2563EB',
+  ewallet: '#A855F7',
+  cash: '#F59E0B',
+  savings: '#10B981',
+};
 
 const STORE_NAMES = [
   'wallets',
@@ -101,6 +129,7 @@ export class LocalLedgerStore {
     this.initPromise = (async () => {
       this.db = await openIdb(this.dbName);
       await this.seedIfEmpty();
+      await this.migrateLegacyDefaultWallets();
       return this;
     })();
     return this.initPromise;
@@ -157,23 +186,19 @@ export class LocalLedgerStore {
   }
 
   async seedIfEmpty() {
-    const [existingWallets, existingCats, existingRules, existingSettings, existingBudgets, existingRec] =
+    const [existingCats, existingRules, existingSettings, existingBudgets] =
       await Promise.all([
-        txRequest(this.db, 'wallets', 'readonly', (s) => s.getAll()),
         txRequest(this.db, 'categories', 'readonly', (s) => s.getAll()),
         txRequest(this.db, 'category_rules', 'readonly', (s) => s.getAll()),
         txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings')),
         txRequest(this.db, 'budgets', 'readonly', (s) => s.getAll()),
-        txRequest(this.db, 'recurring_rules', 'readonly', (s) => s.getAll()),
       ]);
 
     const storesToSeed = [];
-    if (existingWallets.length === 0) storesToSeed.push(['wallets', DEFAULT_WALLETS]);
     if (existingCats.length === 0) storesToSeed.push(['categories', DEFAULT_CATEGORIES]);
     if (existingRules.length === 0) storesToSeed.push(['category_rules', DEFAULT_CATEGORY_RULES]);
     if (!existingSettings) storesToSeed.push(['settings', [DEFAULT_SETTINGS]]);
     if (existingBudgets.length === 0) storesToSeed.push(['budgets', DEFAULT_BUDGETS]);
-    if (existingRec.length === 0) storesToSeed.push(['recurring_rules', DEFAULT_RECURRING_RULES]);
 
     if (storesToSeed.length === 0) return;
 
@@ -192,6 +217,77 @@ export class LocalLedgerStore {
           store.put({ ...rec, updatedAt: rec.updatedAt || nowIso });
         }
       }
+    });
+  }
+
+  async migrateLegacyDefaultWallets() {
+    const settings = await txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings'));
+    if (settings?.walletsMigratedV2) return;
+
+    const [wallets, transactions, notificationRecords, recurringRules] = await Promise.all([
+      txRequest(this.db, 'wallets', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'transactions', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'notification_records', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'recurring_rules', 'readonly', (s) => s.getAll()),
+    ]);
+
+    const referencedIds = new Set();
+    for (const tx of transactions) {
+      if (tx.walletId) referencedIds.add(tx.walletId);
+      if (tx.toWalletId) referencedIds.add(tx.toWalletId);
+    }
+    for (const rec of notificationRecords) {
+      if (rec.walletId) referencedIds.add(rec.walletId);
+      if (rec.suggestedTargetWalletId) referencedIds.add(rec.suggestedTargetWalletId);
+    }
+
+    const defaultIds = new Set(DEFAULT_WALLETS.map((w) => w.id));
+    const remainingWalletIds = new Set();
+    const walletIdsToDelete = [];
+
+    for (const w of wallets) {
+      const isUnusedDefault =
+        defaultIds.has(w.id) &&
+        !referencedIds.has(w.id) &&
+        (w.openingBalance || 0) === 0 &&
+        w.latestBankBalance == null;
+      if (isUnusedDefault) {
+        walletIdsToDelete.push(w.id);
+      } else {
+        remainingWalletIds.add(w.id);
+      }
+    }
+
+    const legacyRecIds = new Set(['rec_rent', 'rec_internet']);
+    const recIdsToDelete = recurringRules
+      .filter((r) => legacyRecIds.has(r.id) && r.lastPostedMonth === null && !remainingWalletIds.has(r.walletId))
+      .map((r) => r.id);
+
+    const nowIso = new Date().toISOString();
+    const storeNames = ['settings'];
+    if (walletIdsToDelete.length > 0) storeNames.push('wallets');
+    if (recIdsToDelete.length > 0) storeNames.push('recurring_rules');
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(storeNames, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      if (walletIdsToDelete.length > 0) {
+        const wStore = tx.objectStore('wallets');
+        for (const id of walletIdsToDelete) wStore.delete(id);
+      }
+      if (recIdsToDelete.length > 0) {
+        const rStore = tx.objectStore('recurring_rules');
+        for (const id of recIdsToDelete) rStore.delete(id);
+      }
+      tx.objectStore('settings').put({
+        ...(settings || DEFAULT_SETTINGS),
+        id: 'user_settings',
+        walletsMigratedV2: true,
+        updatedAt: nowIso,
+      });
     });
   }
 
@@ -239,17 +335,67 @@ export class LocalLedgerStore {
     return next;
   }
 
-  async addWallet({ name, type = 'bank', color = '#0EA5E9', openingBalance = 0, accountMask = '' }) {
+  async addWallet({ name, type = 'bank', color = null, openingBalance = 0, accountMask = '', presetId = null }) {
     const wallets = await this.getAll('wallets');
-    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const cleanName = String(name || '').trim();
+    const normName = normalizeWalletName(cleanName);
+
+    let preset = presetId ? DEFAULT_WALLETS.find((p) => p.id === presetId) : null;
+    if (!preset && normName) {
+      const matchedId = Object.entries(PRESET_ALIASES_FOR_WALLET).find(([, aliases]) =>
+        aliases.includes(normName)
+      )?.[0];
+      if (matchedId) preset = DEFAULT_WALLETS.find((p) => p.id === matchedId) || null;
+      if (!preset) {
+        preset = DEFAULT_WALLETS.find((p) => normalizeWalletName(p.name) === normName) || null;
+      }
+    }
+
+    const cleanOpening = Math.round(Number(openingBalance) || 0);
+    if (preset) {
+      const existingPreset = wallets.find((w) => w.id === preset.id);
+      if (existingPreset && existingPreset.isArchived) {
+        const restored = await this.put('wallets', {
+          ...existingPreset,
+          name: cleanName || existingPreset.name,
+          type: type || existingPreset.type,
+          color: color || existingPreset.color || preset.color,
+          openingBalance: cleanOpening,
+          sortOrder: wallets.length + 1,
+          isArchived: false,
+        });
+        this.notify({ type: 'wallets' });
+        return restored;
+      }
+      if (!existingPreset) {
+        const wallet = {
+          id: preset.id,
+          slug: preset.slug,
+          name: cleanName || preset.name,
+          type: type || preset.type,
+          accountMask,
+          color: color || preset.color,
+          openingBalance: cleanOpening,
+          latestBankBalance: null,
+          latestBankBalanceAt: null,
+          sortOrder: wallets.length + 1,
+          isArchived: false,
+        };
+        await this.put('wallets', wallet);
+        this.notify({ type: 'wallets' });
+        return wallet;
+      }
+    }
+
+    const slug = (normName || cleanName.toLowerCase()).replace(/[^a-z0-9]+/g, '_');
     const wallet = {
       id: generateId('wallet'),
       slug,
-      name: name.trim(),
+      name: cleanName,
       type,
       accountMask,
-      color,
-      openingBalance: Math.round(Number(openingBalance) || 0),
+      color: color || TYPE_DEFAULT_COLORS[type] || '#0EA5E9',
+      openingBalance: cleanOpening,
       latestBankBalance: null,
       latestBankBalanceAt: null,
       sortOrder: wallets.length + 1,
@@ -258,6 +404,26 @@ export class LocalLedgerStore {
     await this.put('wallets', wallet);
     this.notify({ type: 'wallets' });
     return wallet;
+  }
+
+  async deleteOrArchiveWallet(walletId) {
+    const wallet = await this.getById('wallets', walletId);
+    if (!wallet) return null;
+    const [transactions, records] = await Promise.all([
+      this.getAll('transactions'),
+      this.getAll('notification_records'),
+    ]);
+    const isReferenced =
+      transactions.some((tx) => tx.walletId === walletId || tx.toWalletId === walletId) ||
+      records.some((r) => r.walletId === walletId || r.suggestedTargetWalletId === walletId);
+    if (isReferenced) {
+      const archived = await this.put('wallets', { ...wallet, isArchived: true });
+      this.notify({ type: 'wallets' });
+      return { action: 'archived', wallet: archived };
+    }
+    await this.remove('wallets', walletId);
+    this.notify({ type: 'wallets' });
+    return { action: 'deleted', wallet };
   }
 
   /**
@@ -278,6 +444,19 @@ export class LocalLedgerStore {
     const duplicate = existingRecords.find((r) => r.dedupeHash === dedupeHash || (serverId && r.serverId === serverId));
     if (duplicate) {
       return { status: 'duplicate', record: duplicate };
+    }
+
+    // Auto-provision ONLY the matched bank/e-wallet if user hasn't created it yet
+    if (parsed.walletId) {
+      const existingWallet = await this.getById('wallets', parsed.walletId);
+      if (!existingWallet) {
+        const preset = DEFAULT_WALLETS.find((w) => w.id === parsed.walletId);
+        if (preset) {
+          await this.put('wallets', { ...preset });
+        }
+      } else if (existingWallet.isArchived) {
+        await this.put('wallets', { ...existingWallet, isArchived: false });
+      }
     }
 
     const [rules, categories] = await Promise.all([
@@ -490,7 +669,7 @@ export class LocalLedgerStore {
   async addManualTransaction({
     type = 'expense',
     amount,
-    walletId = 'wallet_cash',
+    walletId = null,
     toWalletId = null,
     categoryId = null,
     note = '',
@@ -500,10 +679,18 @@ export class LocalLedgerStore {
     const cleanAmt = Math.round(Number(amount) || 0);
     if (cleanAmt <= 0) throw new Error('Amount must be > 0');
 
-    const [rules, categories] = await Promise.all([
+    const [allWallets, rules, categories] = await Promise.all([
+      this.getAll('wallets'),
       this.getAll('category_rules'),
       this.getAll('categories'),
     ]);
+
+    const activeWallets = allWallets.filter((w) => !w.isArchived);
+    const resolvedWalletId =
+      walletId && activeWallets.some((w) => w.id === walletId)
+        ? walletId
+        : activeWallets[0]?.id || null;
+    if (!resolvedWalletId) throw new Error('Wallet required');
 
     let finalCategoryId = categoryId;
     let classificationState = categoryId ? 'user_confirmed' : 'auto_local';
@@ -519,7 +706,7 @@ export class LocalLedgerStore {
       id: generateId('tx'),
       type,
       amount: cleanAmt,
-      walletId,
+      walletId: resolvedWalletId,
       toWalletId: type === 'transfer' ? toWalletId : null,
       categoryId: type === 'transfer' ? null : finalCategoryId,
       note: String(note || '').trim(),

@@ -178,12 +178,17 @@ await test('Ledger invariants: transfers excluded from cashflow, budgets & MoM c
   assertEqual(mom.totalPctDelta, 50);
 });
 
-// 7. Full IndexedDB integration test: strict record-vs-entry approval & rollover timestamp
-await test('IndexedDB workflow: bank notification NEVER enters ledger until approved; paired transfer creates 1 tx', async () => {
+// 7. Full IndexedDB integration test: 0 initial wallets, explicit wallet creation & strict record-vs-entry approval
+await test('IndexedDB workflow: starts with 0 wallets; notification NEVER enters ledger until approved; paired transfer creates 1 tx', async () => {
   const testDbName = `iet_test_db_${Date.now()}`;
   const store = new LocalLedgerStore(testDbName);
   await store.init();
-  await store.updateWalletOpeningBalance('wallet_bidv', 622630);
+
+  let snap = await store.getSnapshot();
+  assertEqual(snap.wallets.length, 0, 'Fresh DB must start with 0 wallets');
+
+  await store.addWallet({ name: 'BIDV', type: 'bank', openingBalance: 622630 });
+  await store.addWallet({ name: 'MoMo', type: 'ewallet', openingBalance: 0 });
 
   // Ingest BIDV (-600k, So du 22,630) and MoMo (+600k)
   const r1 = await store.ingestRawNotification({
@@ -199,7 +204,7 @@ await test('IndexedDB workflow: bank notification NEVER enters ledger until appr
   assertEqual(r2.status, 'created');
   assertEqual(r2.paired, true);
 
-  let snap = await store.getSnapshot();
+  snap = await store.getSnapshot();
   assertEqual(snap.transactions.length, 0, 'Pending notifications must NOT create ledger transactions');
   let [bidvSum] = computeWalletSummaries(snap.wallets, snap.transactions, snap.notificationRecords);
   assertEqual(bidvSum.approvedBalance, 622630);
@@ -227,6 +232,80 @@ await test('IndexedDB workflow: bank notification NEVER enters ledger until appr
   // Clean up test DB
   store.db?.close();
   indexedDB.deleteDatabase(testDbName);
+});
+
+// 8. Dynamic smart-text wallet matching ("tech", custom wallets, fallback) & legacy wallet migration
+await test('Smart text matches "tech" to Techcombank, custom wallets, fallback & legacy wallet migration', async () => {
+  const wallets = [
+    { id: 'wallet_cash', name: 'Tiền mặt / Cash', slug: 'cash', isArchived: false },
+    { id: 'wallet_tcb', name: 'Techcombank', slug: 'techcombank', isArchived: false },
+  ];
+  const techCanonical = parseSmartText('Ăn trưa 40k tech', wallets, 'wallet_cash');
+  assertEqual(techCanonical.walletId, 'wallet_tcb');
+  assertEqual(techCanonical.amount, 40000);
+  assertEqual(techCanonical.cleanNote, 'Ăn trưa');
+
+  const customWallets = [
+    { id: 'w_cash_1', name: 'Tiền mặt', slug: 'tien_mat', isArchived: false },
+    { id: 'w_tcb_custom', name: 'Techcombank', slug: 'techcombank', isArchived: false },
+    { id: 'w_tpb_custom', name: 'TPBank', slug: 'tpbank', isArchived: false },
+  ];
+  const techCustom = parseSmartText('Ăn trưa 40k tech', customWallets, 'w_cash_1');
+  assertEqual(techCustom.walletId, 'w_tcb_custom');
+  assertEqual(techCustom.cleanNote, 'Ăn trưa');
+
+  const tpCustom = parseSmartText('cà phê 35k tpbank', customWallets, 'w_cash_1');
+  assertEqual(tpCustom.walletId, 'w_tpb_custom');
+  assertEqual(tpCustom.amount, 35000);
+  assertEqual(tpCustom.cleanNote, 'cà phê');
+
+  const fallback = parseSmartText('bánh mì 20k', [customWallets[2]], 'non_existent_wallet');
+  assertEqual(fallback.walletId, 'w_tpb_custom');
+  assertEqual(fallback.amount, 20000);
+
+  // Legacy migration test: unused 0-balance defaults removed, used/non-zero wallets preserved
+  const migDbName = `iet_mig_db_${Date.now()}`;
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open(migDbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const s of ['wallets', 'categories', 'category_rules', 'notification_records', 'transactions', 'budgets', 'recurring_rules', 'settings', 'sync_outbox']) {
+        if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(['wallets', 'transactions', 'settings'], 'readwrite');
+      for (const w of DEFAULT_WALLETS) {
+        tx.objectStore('wallets').put(
+          w.id === 'wallet_cash' ? { ...w, openingBalance: 50000 } : { ...w }
+        );
+      }
+      tx.objectStore('transactions').put({
+        id: 'tx_keep',
+        type: 'expense',
+        amount: 40000,
+        walletId: 'wallet_tcb',
+        occurredAt: '2026-12-01T12:00:00+07:00',
+      });
+      tx.objectStore('settings').put({ id: 'user_settings', language: 'vi', theme: 'dark' });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  const migStore = new LocalLedgerStore(migDbName);
+  await migStore.init();
+  const migSnap = await migStore.getSnapshot();
+  const keptIds = migSnap.wallets.map((w) => w.id).sort();
+  assertEqual(JSON.stringify(keptIds), JSON.stringify(['wallet_cash', 'wallet_tcb']));
+  assertEqual(migSnap.settings.walletsMigratedV2, true);
+  migStore.db?.close();
+  indexedDB.deleteDatabase(migDbName);
 });
 
 const passed = results.filter((r) => r.ok).length;

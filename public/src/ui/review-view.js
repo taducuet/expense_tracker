@@ -14,6 +14,7 @@ export function renderReviewView(state) {
     inlineCashError = '',
   } = state;
   const lang = snapshot.settings.language || 'vi';
+  const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
   const walletMap = new Map(snapshot.wallets.map((w) => [w.id, w]));
 
   const pendingAll = snapshot.notificationRecords.filter((r) => r.status === 'pending');
@@ -72,25 +73,32 @@ export function renderReviewView(state) {
     </section>
 
     <section class="card">
-      <div style="font-weight:700;font-size:14px;">${escapeHtml(t(lang, 'dailyCashPromptTitle'))}</div>
-      <div class="text-muted" style="font-size:12px;margin:2px 0 10px;">${escapeHtml(t(lang, 'dailyCashPromptSub'))}</div>
-      <form data-form="inline-cash-add" style="display:flex;flex-direction:column;gap:8px;">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <label class="sr-only" for="inline-cash-input">${escapeHtml(t(lang, 'smartInputLabel'))}</label>
-          <input
-            id="inline-cash-input"
-            class="input"
-            name="smartText"
-            data-action="inline-cash-input"
-            value="${escapeHtml(inlineCashText)}"
-            style="flex:1;min-width:160px;"
-            placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
-          />
-          <button type="submit" class="btn btn-primary btn-sm">${icon('plus', 16)} ${escapeHtml(t(lang, 'saveTransaction'))}</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-action="open-quick-add">${escapeHtml(t(lang, 'tabCalculator'))}</button>
-        </div>
-        ${inlineCashError ? `<p class="field-error" role="alert">${escapeHtml(inlineCashError)}</p>` : ''}
-      </form>
+      <div style="font-weight:700;font-size:0.9375rem;">${escapeHtml(t(lang, 'dailyCashPromptTitle'))}</div>
+      <div class="text-muted" style="font-size:0.8125rem;margin:2px 0 10px;">${escapeHtml(t(lang, 'dailyCashPromptSub'))}</div>
+      ${
+        activeWallets.length === 0
+          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <span class="text-secondary" style="font-size:0.875rem;">${escapeHtml(t(lang, 'needWalletForQuickAdd'))}</span>
+              <button type="button" class="btn btn-primary btn-sm" data-action="go-create-wallet">${icon('plus', 16)} ${escapeHtml(t(lang, 'createFirstWalletBtn'))}</button>
+            </div>`
+          : `<form data-form="inline-cash-add" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <label class="sr-only" for="inline-cash-input">${escapeHtml(t(lang, 'smartInputLabel'))}</label>
+                <input
+                  id="inline-cash-input"
+                  class="input"
+                  name="smartText"
+                  data-action="inline-cash-input"
+                  value="${escapeHtml(inlineCashText)}"
+                  style="flex:1;min-width:160px;"
+                  placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
+                />
+                <button type="submit" class="btn btn-primary btn-sm">${icon('plus', 16)} ${escapeHtml(t(lang, 'saveTransaction'))}</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="open-quick-add">${escapeHtml(t(lang, 'tabCalculator'))}</button>
+              </div>
+              ${inlineCashError ? `<p class="field-error" role="alert">${escapeHtml(inlineCashError)}</p>` : ''}
+            </form>`
+      }
     </section>
 
     ${

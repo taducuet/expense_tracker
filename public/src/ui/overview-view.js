@@ -30,8 +30,9 @@ export function renderOverviewView(state) {
   const { snapshot, currentMonthKey, syncStatus } = state;
   const lang = snapshot.settings.language || 'vi';
 
+  const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
   const walletSummaries = computeWalletSummaries(
-    snapshot.wallets,
+    activeWallets,
     snapshot.transactions,
     snapshot.notificationRecords
   );
@@ -62,10 +63,31 @@ export function renderOverviewView(state) {
 
   return `
     ${
+      activeWallets.length === 0
+        ? `
+      <section class="card" style="border:1px solid var(--md-sys-color-outline-variant);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:flex-start;gap:12px;">
+          <div class="tx-icon" style="background:var(--md-sys-color-primary-container);color:var(--md-sys-color-on-primary-container);">
+            ${icon('wallet', 20)}
+          </div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-family:var(--font-display);font-weight:700;font-size:1rem;">${escapeHtml(t(lang, 'noWalletsTitle'))}</div>
+            <div class="text-secondary" style="font-size:0.875rem;margin-top:4px;">${escapeHtml(t(lang, 'noWalletsDesc'))}</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="go-create-wallet" style="align-self:flex-start;">
+          ${icon('plus', 18)}
+          <span>${escapeHtml(t(lang, 'createFirstWalletBtn'))}</span>
+        </button>
+      </section>`
+        : ''
+    }
+
+    ${
       snapshot.pendingSyncCount > 0 && syncStatus?.lastError
         ? `
       <div class="alert-banner alert-banner-danger" role="status">
-        <div style="font-size:0.8125rem;font-weight:600;">
+        <div style="font-size:0.875rem;font-weight:600;">
           ${escapeHtml(t(lang, 'syncErrorBanner', { count: snapshot.pendingSyncCount }))}
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-action="sync-now">${escapeHtml(t(lang, 'retrySync'))}</button>
@@ -80,8 +102,8 @@ export function renderOverviewView(state) {
         <div style="display:flex;align-items:center;gap:12px;min-width:0;">
           <div class="tx-icon" style="background:var(--badge-warning-solid-bg);color:var(--badge-warning-solid-fg);">${icon('bell', 20)}</div>
           <div style="min-width:0;">
-            <div style="font-weight:700;font-size:0.875rem;">${escapeHtml(t(lang, 'pendingReviewBannerTitle', { count: pendingRecords.length }))}</div>
-            <div class="text-secondary" style="font-size:0.75rem;">${escapeHtml(t(lang, 'pendingReviewBannerSub'))}</div>
+            <div style="font-weight:700;font-size:0.9375rem;">${escapeHtml(t(lang, 'pendingReviewBannerTitle', { count: pendingRecords.length }))}</div>
+            <div class="text-secondary" style="font-size:0.8125rem;">${escapeHtml(t(lang, 'pendingReviewBannerSub'))}</div>
           </div>
         </div>
         <a href="/review" class="btn btn-primary btn-sm" data-nav="review">${escapeHtml(t(lang, 'openReview'))}</a>
@@ -127,7 +149,7 @@ export function renderOverviewView(state) {
       monthTxs.length === 0
         ? `
       <section class="card" style="text-align:center;padding:28px 16px;">
-        <div class="text-muted" style="font-size:0.875rem;">${escapeHtml(t(lang, 'noTransactionsMonth'))}</div>
+        <div class="text-muted" style="font-size:0.9375rem;">${escapeHtml(t(lang, 'noTransactionsMonth'))}</div>
       </section>`
         : Array.from(grouped.entries())
             .map(

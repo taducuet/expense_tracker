@@ -264,6 +264,7 @@ export const DEFAULT_SETTINGS = {
   supabaseUrl: '',
   supabaseAnonKey: '',
   lastSyncedAt: null,
+  walletsMigratedV2: true,
 };
 
 export const DEFAULT_BUDGETS = [
