@@ -40,6 +40,22 @@ export function formatVnd(amount, locale = 'vi', opts = {}) {
 }
 
 /**
+ * Format an integer VND amount, masking digits when privacy hideBalances mode is active.
+ * @param {number} amount
+ * @param {'vi'|'en'} [locale='vi']
+ * @param {boolean} [hideBalances=false]
+ * @param {{ signed?: boolean, compact?: boolean, showSymbol?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatVndPrivacy(amount, locale = 'vi', hideBalances = false, opts = {}) {
+  if (hideBalances) {
+    if (opts.compact) return '•••';
+    return opts.showSymbol === false ? '••••••' : '•••••• ₫';
+  }
+  return formatVnd(amount, locale, opts);
+}
+
+/**
  * Parse a Vietnamese/English shorthand token such as:
  * "35k" -> 35000, "1tr5" -> 1500000, "1m5" -> 1500000, "1.5tr" -> 1500000,
  * "1tr250" -> 1250000, "500n" -> 500000, "2cu" -> 2000000, "600,000" -> 600000

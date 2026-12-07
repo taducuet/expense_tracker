@@ -139,6 +139,84 @@ export function computeCashflowSummary(transactions = [], monthKey) {
 }
 
 /**
+ * Build a Monday-first (T2..CN) monthly calendar grid aggregating daily income/expense
+ * (strictly excluding transfers from totals) while attaching all day transactions for drill-down.
+ * @param {string} monthKey - 'YYYY-MM'
+ * @param {Array<object>} [transactions=[]]
+ */
+export function buildMonthlyCalendarGrid(monthKey, transactions = []) {
+  const [year, month] = String(monthKey || '').split('-').map(Number);
+  if (!year || !month) {
+    return {
+      monthKey: '',
+      year: 0,
+      month: 0,
+      daysInMonth: 0,
+      leadingBlanks: 0,
+      days: [],
+      totalIncome: 0,
+      totalExpense: 0,
+      net: 0,
+      monthTransactions: [],
+    };
+  }
+
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const firstDow = new Date(year, month - 1, 1).getDay(); // 0=Sun..6=Sat
+  const leadingBlanks = (firstDow + 6) % 7; // Mon=0..Sun=6
+
+  const days = [];
+  for (let day = 1; day <= daysInMonth; day++) {
+    days.push({
+      day,
+      dateKey: `${monthKey}-${String(day).padStart(2, '0')}`,
+      income: 0,
+      expense: 0,
+      txCount: 0,
+      transactions: [],
+    });
+  }
+
+  const monthTransactions = transactions
+    .filter((tx) => toMonthKey(tx.occurredAt) === monthKey)
+    .sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')));
+
+  let totalIncome = 0;
+  let totalExpense = 0;
+
+  for (const tx of monthTransactions) {
+    const day = Number(toDateKey(tx.occurredAt).slice(8, 10));
+    const cell = day >= 1 && day <= daysInMonth ? days[day - 1] : null;
+    if (!cell) continue;
+
+    const amt = Math.round(Number(tx.amount) || 0);
+    cell.transactions.push(tx);
+    cell.txCount += 1;
+
+    if (tx.type === 'income') {
+      cell.income += amt;
+      totalIncome += amt;
+    } else if (tx.type === 'expense') {
+      cell.expense += amt;
+      totalExpense += amt;
+    }
+  }
+
+  return {
+    monthKey,
+    year,
+    month,
+    daysInMonth,
+    leadingBlanks,
+    days,
+    totalIncome,
+    totalExpense,
+    net: totalIncome - totalExpense,
+    monthTransactions,
+  };
+}
+
+/**
  * Compute monthly budget progress and 80%/100% alert status.
  */
 export function computeBudgetProgress(budgets = [], transactions = [], categories = [], monthKey) {

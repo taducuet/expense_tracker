@@ -41,6 +41,7 @@ const TYPE_DEFAULT_COLORS = {
   ewallet: '#A855F7',
   cash: '#F59E0B',
   savings: '#10B981',
+  investment: '#8B5CF6',
 };
 
 const STORE_NAMES = [
@@ -335,7 +336,7 @@ export class LocalLedgerStore {
     return next;
   }
 
-  async addWallet({ name, type = 'bank', color = null, openingBalance = 0, accountMask = '', presetId = null }) {
+  async addWallet({ name, type = 'bank', color = null, icon = null, openingBalance = 0, accountMask = '', presetId = null }) {
     const wallets = await this.getAll('wallets');
     const cleanName = String(name || '').trim();
     const normName = normalizeWalletName(cleanName);
@@ -352,6 +353,7 @@ export class LocalLedgerStore {
     }
 
     const cleanOpening = Math.round(Number(openingBalance) || 0);
+    const cleanIcon = icon ? String(icon).trim() : null;
     if (preset) {
       const existingPreset = wallets.find((w) => w.id === preset.id);
       if (existingPreset && existingPreset.isArchived) {
@@ -360,6 +362,7 @@ export class LocalLedgerStore {
           name: cleanName || existingPreset.name,
           type: type || existingPreset.type,
           color: color || existingPreset.color || preset.color,
+          icon: cleanIcon ?? existingPreset.icon ?? preset.icon ?? null,
           openingBalance: cleanOpening,
           sortOrder: wallets.length + 1,
           isArchived: false,
@@ -375,6 +378,7 @@ export class LocalLedgerStore {
           type: type || preset.type,
           accountMask,
           color: color || preset.color,
+          icon: cleanIcon ?? preset.icon ?? null,
           openingBalance: cleanOpening,
           latestBankBalance: null,
           latestBankBalanceAt: null,
@@ -395,6 +399,7 @@ export class LocalLedgerStore {
       type,
       accountMask,
       color: color || TYPE_DEFAULT_COLORS[type] || '#0EA5E9',
+      icon: cleanIcon,
       openingBalance: cleanOpening,
       latestBankBalance: null,
       latestBankBalanceAt: null,
@@ -845,6 +850,21 @@ export class LocalLedgerStore {
     await this.put('categories', cat);
     this.notify({ type: 'categories' });
     return cat;
+  }
+
+  async updateCategory(categoryId, patch = {}) {
+    const existing = await this.getById('categories', categoryId);
+    if (!existing) return null;
+    const next = {
+      ...existing,
+      ...(patch.nameVi !== undefined ? { nameVi: String(patch.nameVi).trim() || existing.nameVi } : {}),
+      ...(patch.nameEn !== undefined ? { nameEn: String(patch.nameEn).trim() || existing.nameEn } : {}),
+      ...(patch.icon !== undefined ? { icon: String(patch.icon) || existing.icon } : {}),
+      ...(patch.color !== undefined ? { color: String(patch.color) || existing.color } : {}),
+    };
+    await this.put('categories', next);
+    this.notify({ type: 'categories' });
+    return next;
   }
 
   async clearOutboxItems(ids) {

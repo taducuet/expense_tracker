@@ -1,4 +1,4 @@
-import { formatVnd } from '../lib/format/vnd.js';
+import { formatVndPrivacy } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import {
   computeBudgetProgress,
@@ -8,11 +8,13 @@ import {
   toMonthKey,
 } from '../lib/ledger/balances.js';
 import { escapeHtml, formatDateHeading, formatTimeShort } from './dom.js';
+import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
 
 function resolveTxIcon(tx, cat) {
   if (tx.type === 'transfer') return 'arrows';
-  if (tx.type === 'income') return 'dollar';
+  if (cat?.icon && cat.icon !== 'tag') return cat.icon;
+  if (tx.type === 'income') return cat?.icon || 'coins';
   const note = String(tx.note || '');
   if (/ca\s*phe|cà\s*phê|\bcf\b|coffee|highlands|phuc\s*long|starbucks|katinat|tra\s*sua|trà\s*sữa/i.test(note)) {
     return 'coffee';
@@ -29,6 +31,7 @@ function resolveTxIcon(tx, cat) {
 export function renderOverviewView(state) {
   const { snapshot, currentMonthKey, syncStatus, androidStatus } = state;
   const lang = snapshot.settings.language || 'vi';
+  const hideBalances = Boolean(snapshot.settings.hideBalances);
 
   const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
   const walletSummaries = computeWalletSummaries(
@@ -132,17 +135,22 @@ export function renderOverviewView(state) {
 
     <section class="hero-card">
       <div>
-        <h1 class="hero-heading">${escapeHtml(t(lang, 'totalNetBalance'))}</h1>
-        <div class="hero-amount tabular">${escapeHtml(formatVnd(totalNetBalance, lang))}</div>
+        <div class="hero-top-row">
+          <h1 class="hero-heading">${escapeHtml(t(lang, 'totalNetBalance'))}</h1>
+          <button type="button" class="privacy-eye-btn" data-action="toggle-hide-balances" aria-pressed="${hideBalances ? 'true' : 'false'}" aria-label="${escapeHtml(t(lang, 'toggleHideBalance'))}">
+            ${icon(hideBalances ? 'eyeOff' : 'eye', 18)}
+          </button>
+        </div>
+        <div class="hero-amount tabular">${escapeHtml(formatVndPrivacy(totalNetBalance, lang, hideBalances))}</div>
       </div>
       <div class="hero-split-kpis">
         <div class="kpi-tonal-box income">
           <span class="kpi-label">${escapeHtml(t(lang, 'heroIncomeLabel'))}</span>
-          <span class="kpi-value tabular text-income">+${escapeHtml(formatVnd(cashflow.income, lang))}</span>
+          <span class="kpi-value tabular text-income">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</span>
         </div>
         <div class="kpi-tonal-box expense">
           <span class="kpi-label">${escapeHtml(t(lang, 'heroExpenseLabel'))}</span>
-          <span class="kpi-value tabular text-expense">-${escapeHtml(formatVnd(cashflow.expense, lang))}</span>
+          <span class="kpi-value tabular text-expense">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</span>
         </div>
       </div>
     </section>
@@ -154,7 +162,7 @@ export function renderOverviewView(state) {
         <div class="budget-strip-top">
           <span class="budget-strip-title">${escapeHtml(t(lang, 'budgetsTitle'))}</span>
           <span class="budget-strip-nums tabular ${overallBudget.status === 'exceeded' ? 'is-exceeded' : ''}">
-            ${escapeHtml(formatVnd(overallBudget.spent, lang, { compact: true, showSymbol: false }))} / ${escapeHtml(formatVnd(overallBudget.limitAmount, lang, { compact: true, showSymbol: false }))} (${overallBudget.pct}%)
+            ${escapeHtml(formatVndPrivacy(overallBudget.spent, lang, hideBalances, { compact: true, showSymbol: false }))} / ${escapeHtml(formatVndPrivacy(overallBudget.limitAmount, lang, hideBalances, { compact: true, showSymbol: false }))} (${overallBudget.pct}%)
           </span>
         </div>
         <div class="budget-strip-track" role="progressbar" aria-valuenow="${Math.min(100, overallBudget.pct)}" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(t(lang, 'budgetsTitle'))}">
@@ -190,26 +198,35 @@ export function renderOverviewView(state) {
                             ? cat.nameVi
                             : cat.nameEn
                           : t(lang, 'autoClassifiedHint');
-                      const amtPrefix = isTransfer ? '' : isIncome ? '+' : '-';
+                      const amtPrefix = hideBalances ? '' : isTransfer ? '' : isIncome ? '+' : '-';
                       const titleText = tx.note || catLabel;
-                      const avatarCls = isIncome ? 'is-income' : isTransfer ? 'is-transfer' : '';
                       const amtCls = isIncome ? 'is-income' : isTransfer ? 'is-transfer' : '';
+                      const iconBadge = isTransfer
+                        ? renderTransferIcon(40)
+                        : renderCategoryIcon(
+                            cat || { color: isIncome ? '#10B981' : '#64748B', icon: resolveTxIcon(tx, cat) },
+                            40,
+                            resolveTxIcon(tx, cat)
+                          );
 
                       return `
                         <button type="button" class="day-tx-row" data-action="open-tx-detail" data-tx-id="${escapeHtml(tx.id)}">
-                          <span class="day-tx-avatar ${avatarCls}">
-                            ${icon(resolveTxIcon(tx, cat), 20)}
-                          </span>
+                          ${iconBadge}
                           <span class="tx-main">
                             <span class="tx-title" style="display:block;">${escapeHtml(titleText)}</span>
                             <span class="tx-meta">
                               <span>${escapeHtml(catLabel)}</span>
+                              ${
+                                wallet && !isTransfer
+                                  ? `<span class="tx-wallet-mini">${renderWalletIcon(wallet, 15)}<span>${escapeHtml(wallet.name)}</span></span>`
+                                  : ''
+                              }
                               <span>•</span>
                               <span class="tabular">${escapeHtml(formatTimeShort(tx.occurredAt))}</span>
                             </span>
                           </span>
                           <span class="day-tx-amount tabular ${amtCls}">
-                            ${amtPrefix}${escapeHtml(formatVnd(tx.amount, lang))}
+                            ${amtPrefix}${escapeHtml(formatVndPrivacy(tx.amount, lang, hideBalances))}
                           </span>
                         </button>
                       `;

@@ -97,6 +97,17 @@ export const DEFAULT_WALLETS = [
   },
 ];
 
+export const WALLET_QUICK_PRESETS = [
+  ...DEFAULT_WALLETS,
+  { id: null, slug: 'mbbank', name: 'MB Bank', type: 'bank', color: '#141ED2' },
+  { id: null, slug: 'vpbank', name: 'VPBank', type: 'bank', color: '#00884E' },
+  { id: null, slug: 'acb', name: 'ACB', type: 'bank', color: '#0052A5' },
+  { id: null, slug: 'tpbank', name: 'TPBank', type: 'bank', color: '#5E2D91' },
+  { id: null, slug: 'zalopay', name: 'ZaloPay', type: 'ewallet', color: '#0068FF' },
+  { id: null, slug: 'savings', name: 'Sổ tiết kiệm', type: 'savings', icon: 'piggyBank', color: '#10B981' },
+  { id: null, slug: 'investment', name: 'Quỹ tích lũy', type: 'investment', icon: 'gem', color: '#8B5CF6' },
+];
+
 export const DEFAULT_CATEGORIES = [
   // Expense categories
   { id: 'cat_food', type: 'expense', nameVi: 'Ăn uống', nameEn: 'Food & Drink', icon: 'utensils', color: '#F97316', sortOrder: 1, isSystem: true },
@@ -265,6 +276,7 @@ export const DEFAULT_SETTINGS = {
   supabaseAnonKey: '',
   lastSyncedAt: null,
   walletsMigratedV2: true,
+  hideBalances: false,
 };
 
 export const DEFAULT_BUDGETS = [

@@ -1,9 +1,10 @@
 import { classifyTransactionInstant } from '../lib/classifier/auto-classify.js';
-import { DEFAULT_WALLETS } from '../lib/db/seed.js';
+import { WALLET_QUICK_PRESETS } from '../lib/db/seed.js';
 import { formatVnd } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { parseSmartText } from '../lib/parsers/smart-text.js';
 import { escapeHtml } from './dom.js';
+import { renderCategoryIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
 
 export function renderSmartQuickAddPreview(state) {
@@ -35,11 +36,15 @@ export function renderSmartQuickAddPreview(state) {
         <span class="tabular ${smartPreview.type === 'income' ? 'text-income' : 'text-expense'}" style="font-size:20px;font-weight:800;">
           ${smartPreview.type === 'income' ? '+' : '-'}${escapeHtml(formatVnd(smartPreview.amount, lang))}
         </span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <span class="badge badge-muted">${escapeHtml(smartWallet?.name || '')}</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${
+            smartWallet
+              ? `<span class="badge badge-muted">${renderWalletIcon(smartWallet, 16)}<span>${escapeHtml(smartWallet.name)}</span></span>`
+              : ''
+          }
           ${
             predictedCat
-              ? `<span class="badge badge-transfer">${escapeHtml(lang === 'vi' ? predictedCat.nameVi : predictedCat.nameEn)}</span>`
+              ? `<span class="badge badge-transfer">${renderCategoryIcon(predictedCat, 16)}<span>${escapeHtml(lang === 'vi' ? predictedCat.nameVi : predictedCat.nameEn)}</span></span>`
               : ''
           }
         </div>
@@ -69,12 +74,15 @@ export function renderQuickAddSheet(state) {
 
         <form data-form="quick-create-wallet" style="display:flex;flex-direction:column;gap:10px;">
           <input type="hidden" name="presetId" value="" />
+          <input type="hidden" name="icon" value="" />
           <div>
             <div class="field-label">${escapeHtml(t(lang, 'walletQuickPresets'))}</div>
             <div class="wallet-preset-chips">
-              ${DEFAULT_WALLETS.map(
-                (p) => `<button type="button" class="wallet-preset-chip" data-action="fill-wallet-preset" data-preset-id="${escapeHtml(p.id)}" data-preset-name="${escapeHtml(p.name)}" data-preset-type="${escapeHtml(p.type)}">+ ${escapeHtml(p.name)}</button>`
-              ).join('')}
+              ${WALLET_QUICK_PRESETS.slice(0, 10)
+                .map(
+                  (p) => `<button type="button" class="wallet-preset-chip" data-action="fill-wallet-preset" data-preset-id="${escapeHtml(p.id || '')}" data-preset-name="${escapeHtml(p.name)}" data-preset-type="${escapeHtml(p.type)}" data-preset-icon="${escapeHtml(p.icon || '')}">${renderWalletIcon(p, 18)}<span>${escapeHtml(p.name)}</span></button>`
+                )
+                .join('')}
             </div>
           </div>
           <div>
@@ -85,8 +93,9 @@ export function renderQuickAddSheet(state) {
             <select class="select" name="type" aria-label="Wallet type">
               <option value="bank">${escapeHtml(t(lang, 'walletTypeBank'))}</option>
               <option value="ewallet">${escapeHtml(t(lang, 'walletTypeEwallet'))}</option>
-              <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
               <option value="savings">${escapeHtml(t(lang, 'walletTypeSavings'))}</option>
+              <option value="investment">${escapeHtml(t(lang, 'walletTypeInvestment'))}</option>
+              <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
             </select>
             <input class="input" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
           </div>
@@ -124,12 +133,16 @@ export function renderQuickAddSheet(state) {
         ? 'text-transfer'
         : 'text-expense';
 
+  const compatibleCats =
+    quickAdd.type !== 'transfer'
+      ? snapshot.categories.filter((c) => c.type === quickAdd.type)
+      : [];
   let predictedCat = null;
   if (quickAdd.type !== 'transfer' && quickAdd.tab !== 'smart') {
     const catId =
       quickAdd.overrideCategoryId ||
       classifyTransactionInstant(quickAdd.note, quickAdd.type, snapshot.rules, snapshot.categories).categoryId;
-    predictedCat = snapshot.categories.find((c) => c.id === catId) || null;
+    predictedCat = compatibleCats.find((c) => c.id === catId) || compatibleCats[0] || null;
   }
 
   const smartPreviewState = quickAdd.tab === 'smart' ? renderSmartQuickAddPreview(state) : null;
@@ -216,8 +229,9 @@ export function renderQuickAddSheet(state) {
               .map(
                 (w) => `
               <button type="button" aria-pressed="${activeWalletId === w.id ? 'true' : 'false'}" class="wallet-pill ${activeWalletId === w.id ? 'active' : ''}" data-action="qa-wallet" data-wallet-id="${escapeHtml(w.id)}">
-                ${activeWalletId === w.id ? icon('check', 14) : ''}
+                ${renderWalletIcon(w, 20)}
                 <span>${escapeHtml(w.name)}</span>
+                ${activeWalletId === w.id ? icon('check', 13) : ''}
               </button>
             `
               )
@@ -255,16 +269,17 @@ export function renderQuickAddSheet(state) {
 
           ${
             quickAdd.type !== 'transfer' && predictedCat
-              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <label for="qa-cat-override" class="text-muted" style="font-size:12px;">${escapeHtml(t(lang, 'autoClassifiedHint'))}:</label>
-                  <select id="qa-cat-override" class="select" data-action="qa-cat-override" style="min-height:34px;width:auto;font-size:13px;padding:4px 10px;">
-                    ${snapshot.categories
-                      .filter((c) => c.type === quickAdd.type)
-                      .map(
-                        (c) => `<option value="${escapeHtml(c.id)}" ${c.id === predictedCat.id ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
-                      )
-                      .join('')}
-                  </select>
+              ? `<div class="cat-pills" role="group" data-role="qa-cat-pills" aria-label="${escapeHtml(t(lang, 'categoryLabel'))}">
+                  ${compatibleCats
+                    .map((c) => {
+                      const isSel = c.id === predictedCat.id;
+                      const catName = lang === 'vi' ? c.nameVi : c.nameEn;
+                      return `<button type="button" class="cat-pill ${isSel ? 'active' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" data-action="qa-cat-pick" data-cat-id="${escapeHtml(c.id)}">
+                        ${renderCategoryIcon(c, 22)}
+                        <span>${escapeHtml(catName)}</span>
+                      </button>`;
+                    })
+                    .join('')}
                 </div>`
               : ''
           }

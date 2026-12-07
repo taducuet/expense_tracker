@@ -2,6 +2,7 @@ import { formatVnd } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { toDateKey } from '../lib/ledger/balances.js';
 import { escapeHtml, formatDateHeading, formatTimeShort } from './dom.js';
+import { renderCategoryIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
 
 export function renderReviewView(state) {
@@ -17,6 +18,7 @@ export function renderReviewView(state) {
   const lang = snapshot.settings.language || 'vi';
   const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
   const walletMap = new Map(snapshot.wallets.map((w) => [w.id, w]));
+  const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
 
   const pendingAll = snapshot.notificationRecords.filter((r) => r.status === 'pending');
   const approvedAll = snapshot.notificationRecords.filter((r) => r.status === 'approved');
@@ -179,17 +181,26 @@ export function renderReviewView(state) {
                                 : '';
                         const selectedTarget = draft?.targetValue ?? defaultTarget;
                         const noteValue = draft?.note ?? rec.cleanNote ?? '';
+                        const selectedTargetWallet = selectedTarget.startsWith('wallet:')
+                          ? walletMap.get(selectedTarget.slice(7))
+                          : null;
+                        const selectedCat = selectedTarget.startsWith('cat:')
+                          ? catMap.get(selectedTarget.slice(4))
+                          : null;
 
                         return `
                           <article class="tx-row" style="flex-direction:column;align-items:stretch;gap:10px;" data-record-id="${escapeHtml(rec.id)}">
                             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
-                              <div style="min-width:0;">
-                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                  <strong style="font-size:14px;">${escapeHtml(wallet?.name || rec.provider.toUpperCase())}</strong>
-                                  ${rec.accountMask ? `<span class="text-muted" style="font-family:var(--font-mono);font-size:11px;">${escapeHtml(rec.accountMask)}</span>` : ''}
-                                  <span class="text-muted tabular" style="font-size:12px;">${escapeHtml(formatTimeShort(rec.occurredAt))}</span>
+                              <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;">
+                                ${renderWalletIcon(wallet || { slug: rec.provider, name: rec.provider, type: 'bank' }, 36)}
+                                <div style="min-width:0;">
+                                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <strong style="font-size:14px;">${escapeHtml(wallet?.name || rec.provider.toUpperCase())}</strong>
+                                    ${rec.accountMask ? `<span class="text-muted" style="font-family:var(--font-mono);font-size:11px;">${escapeHtml(rec.accountMask)}</span>` : ''}
+                                    <span class="text-muted tabular" style="font-size:12px;">${escapeHtml(formatTimeShort(rec.occurredAt))}</span>
+                                  </div>
+                                  <div style="font-size:13px;margin-top:2px;">${escapeHtml(rec.cleanNote || rec.rawNote)}</div>
                                 </div>
-                                <div style="font-size:13px;margin-top:2px;">${escapeHtml(rec.cleanNote || rec.rawNote)}</div>
                               </div>
                               <div style="text-align:right;flex-shrink:0;">
                                 <div class="tabular ${rec.direction === 'in' ? 'text-income' : 'text-expense'}" style="font-size:16px;font-weight:800;">
@@ -225,21 +236,28 @@ export function renderReviewView(state) {
                                       <option value="category" ${activeMode === 'category' ? 'selected' : ''}>${rec.direction === 'in' ? escapeHtml(t(lang, 'typeIncome')) : escapeHtml(t(lang, 'typeExpense'))}</option>
                                       <option value="transfer" ${activeMode === 'transfer' ? 'selected' : ''}>${escapeHtml(t(lang, 'typeTransfer'))}</option>
                                     </select>
-                                    <select id="rev-target-${escapeHtml(rec.id)}" class="select" style="min-height:38px;" data-field="categoryOrTarget" aria-label="${escapeHtml(activeMode === 'transfer' ? t(lang, 'toWallet') : t(lang, 'categoryLabel'))}">
+                                    <div style="display:flex;align-items:center;gap:8px;">
                                       ${
                                         activeMode === 'transfer'
-                                          ? otherWallets
-                                              .map(
-                                                (w) => `<option value="wallet:${escapeHtml(w.id)}" ${selectedTarget === `wallet:${w.id}` ? 'selected' : ''}>→ ${escapeHtml(w.name)}</option>`
-                                              )
-                                              .join('')
-                                          : compatibleCats
-                                              .map(
-                                                (c) => `<option value="cat:${escapeHtml(c.id)}" ${selectedTarget === `cat:${c.id}` ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
-                                              )
-                                              .join('')
+                                          ? renderWalletIcon(selectedTargetWallet || { type: 'bank' }, 32)
+                                          : renderCategoryIcon(selectedCat, 32)
                                       }
-                                    </select>
+                                      <select id="rev-target-${escapeHtml(rec.id)}" class="select" style="min-height:38px;flex:1;" data-field="categoryOrTarget" aria-label="${escapeHtml(activeMode === 'transfer' ? t(lang, 'toWallet') : t(lang, 'categoryLabel'))}">
+                                        ${
+                                          activeMode === 'transfer'
+                                            ? otherWallets
+                                                .map(
+                                                  (w) => `<option value="wallet:${escapeHtml(w.id)}" ${selectedTarget === `wallet:${w.id}` ? 'selected' : ''}>→ ${escapeHtml(w.name)}</option>`
+                                                )
+                                                .join('')
+                                            : compatibleCats
+                                                .map(
+                                                  (c) => `<option value="cat:${escapeHtml(c.id)}" ${selectedTarget === `cat:${c.id}` ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
+                                                )
+                                                .join('')
+                                        }
+                                      </select>
+                                    </div>
                                   </div>`
                                 : ''
                             }

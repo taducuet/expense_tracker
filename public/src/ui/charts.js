@@ -2,8 +2,9 @@
  * Theme-aware responsive SVG charts (Daily Cashflow Bars, Category Donut, MoM Pace Curve).
  */
 
-import { formatVnd } from '../lib/format/vnd.js';
+import { formatVnd, formatVndPrivacy } from '../lib/format/vnd.js';
 import { escapeHtml } from './dom.js';
+import { renderCategoryIcon } from './entity-icons.js';
 
 export function renderDailyCashflowChart(byDayMap, lang = 'vi') {
   const days = [];
@@ -55,7 +56,7 @@ export function renderDailyCashflowChart(byDayMap, lang = 'vi') {
   `;
 }
 
-export function renderCategoryDonutChart(categoryRows, totalExpense, lang = 'vi') {
+export function renderCategoryDonutChart(categoryRows, totalExpense, lang = 'vi', hideBalances = false) {
   if (totalExpense <= 0 || categoryRows.length === 0) {
     return `<div class="text-muted" style="padding:24px 0;text-align:center;font-size:0.9375rem;">${lang === 'vi' ? 'Chưa có dữ liệu chi tiêu tháng này' : 'No expense data this month'}</div>`;
   }
@@ -81,7 +82,7 @@ export function renderCategoryDonutChart(categoryRows, totalExpense, lang = 'vi'
         <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bg-muted)" stroke-width="24"/>
         ${segments.join('')}
         <text x="${cx}" y="${cy - 6}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--text-muted)">${lang === 'vi' ? 'Tổng chi' : 'Total'}</text>
-        <text x="${cx}" y="${cy + 16}" text-anchor="middle" font-size="17" font-weight="800" fill="var(--text-primary)">${escapeHtml(formatVnd(totalExpense, lang, { compact: true }))}</text>
+        <text x="${cx}" y="${cy + 16}" text-anchor="middle" font-size="17" font-weight="800" fill="var(--text-primary)">${escapeHtml(formatVndPrivacy(totalExpense, lang, hideBalances, { compact: true }))}</text>
       </svg>
       <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px;">
         ${categoryRows
@@ -92,10 +93,10 @@ export function renderCategoryDonutChart(categoryRows, totalExpense, lang = 'vi'
             return `
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.9375rem;">
                 <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
-                  <span style="width:10px;height:10px;border-radius:999px;background:${escapeHtml(row.category.color)};flex-shrink:0;"></span>
+                  ${renderCategoryIcon(row.category, 26)}
                   <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(name)}</span>
                 </span>
-                <span class="tabular" style="font-weight:700;">${escapeHtml(formatVnd(row.amount, lang))} <span class="text-muted" style="font-weight:500;">(${pct}%)</span></span>
+                <span class="tabular" style="font-weight:700;">${escapeHtml(formatVndPrivacy(row.amount, lang, hideBalances))} <span class="text-muted" style="font-weight:500;">(${pct}%)</span></span>
               </div>
             `;
           })

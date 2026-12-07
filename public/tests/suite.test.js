@@ -4,6 +4,7 @@ import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/
 import { parseSmartText } from '../src/lib/parsers/smart-text.js';
 import { classifyTransactionInstant, buildLearnedRule } from '../src/lib/classifier/auto-classify.js';
 import {
+  buildMonthlyCalendarGrid,
   computeWalletSummaries,
   computeCashflowSummary,
   computeBudgetProgress,
@@ -12,6 +13,7 @@ import {
 import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../src/lib/db/seed.js';
 import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
 import { isAndroidApp, getAndroidStatus, consumeAndroidNotifications } from '../src/lib/native/android-bridge.js';
+import { renderCategoryIcon, renderWalletIcon } from '../src/ui/entity-icons.js';
 
 const results = [];
 
@@ -453,6 +455,52 @@ await test('Native AndroidLedgerBridge drains BIDV & VCB notifications into pair
       window.AndroidLedgerBridge = prevBridge;
     }
   }
+});
+
+// 11. Monthly Cashflow Calendar grid, branded wallet/category icons, hideBalances & custom category/wallet icons
+await test('Monthly Calendar grid (T2..CN), branded wallet/category icons & custom icon/privacy persistence', async () => {
+  const txs = [
+    { id: 'c1', type: 'income', amount: 15000000, walletId: 'wallet_bidv', occurredAt: '2026-12-01T09:00:00+07:00', categoryId: 'cat_salary' },
+    { id: 'c2', type: 'expense', amount: 120000, walletId: 'wallet_cake', occurredAt: '2026-12-06T12:15:00+07:00', categoryId: 'cat_food' },
+    { id: 'c3', type: 'transfer', amount: 500000, walletId: 'wallet_bidv', toWalletId: 'wallet_cake', occurredAt: '2026-12-06T14:00:00+07:00', categoryId: null },
+  ];
+  const cal = buildMonthlyCalendarGrid('2026-12', txs);
+  assertEqual(cal.leadingBlanks, 1, 'Dec 1, 2026 is Tuesday -> 1 leading blank in Mon-Sun grid');
+  assertEqual(cal.daysInMonth, 31);
+  assertEqual(cal.totalIncome, 15000000);
+  assertEqual(cal.totalExpense, 120000);
+  assertEqual(cal.days[0].income, 15000000);
+  assertEqual(cal.days[5].expense, 120000);
+  assertEqual(cal.days[5].txCount, 2, 'Day 6 should retain transfer in cell transactions list');
+
+  const bidvSvg = renderWalletIcon({ id: 'wallet_bidv', name: 'BIDV', type: 'bank' }, 44);
+  const cakeSvg = renderWalletIcon({ id: 'wallet_cake', name: 'Cake by VPBank', type: 'bank' }, 44);
+  const customSvg = renderWalletIcon({ name: 'Quỹ du lịch', type: 'savings', icon: 'plane', color: '#10B981' }, 44);
+  const catSvg = renderCategoryIcon({ icon: 'coffee', color: '#F97316' }, 32);
+  assert(bidvSvg.includes('data-brand="bidv"') && bidvSvg.includes('BIDV'), 'BIDV branded badge renders');
+  assert(cakeSvg.includes('data-brand="cake"') && cakeSvg.includes('CAKE'), 'CAKE branded badge renders');
+  assert(customSvg.includes('is-generic') && customSvg.includes('<svg'), 'Custom wallet icon renders');
+  assert(catSvg.includes('#F97316') && catSvg.includes('<svg'), 'Category badge icon renders');
+
+  const dbName = `iet_icons_cal_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  const customWallet = await store.addWallet({ name: 'Quỹ riêng', type: 'investment', icon: 'gem', openingBalance: 1000000 });
+  assertEqual(customWallet.icon, 'gem');
+  await store.updateSettings({ hideBalances: true });
+  const createdCat = await store.addCategory({ type: 'expense', nameVi: 'Thú cưng', nameEn: 'Pets', icon: 'paw', color: '#EC4899' });
+  await store.updateCategory(createdCat.id, { icon: 'heart', color: '#EF4444' });
+
+  const snap = await store.getSnapshot();
+  assertEqual(snap.settings.hideBalances, true);
+  const savedWallet = snap.wallets.find((w) => w.id === customWallet.id);
+  const savedCat = snap.categories.find((c) => c.id === createdCat.id);
+  assertEqual(savedWallet?.icon, 'gem');
+  assertEqual(savedCat?.icon, 'heart');
+  assertEqual(savedCat?.color, '#EF4444');
+
+  store.db?.close();
+  indexedDB.deleteDatabase(dbName);
 });
 
 const passed = results.filter((r) => r.ok).length;
