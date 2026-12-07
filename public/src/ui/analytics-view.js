@@ -59,6 +59,9 @@ export function renderAnalyticsView(state) {
     currentMonthKey,
     selectedCalendarDate = null,
     showCalendarHistory = false,
+    selectedDonutCategoryId = null,
+    activeDailyChartDay = null,
+    activeMomChartDay = null,
   } = state;
   const lang = snapshot.settings.language || 'vi';
   const hideBalances = Boolean(snapshot.settings.hideBalances);
@@ -92,6 +95,15 @@ export function renderAnalyticsView(state) {
       groupedHistory.get(dk).push(tx);
     }
   }
+
+  const momHeaderBadge =
+    mom.previousTotal === 0 && mom.currentTotal > 0
+      ? `<span class="badge badge-new tabular" data-role="mom-total-badge">${escapeHtml(t(lang, 'momNewBadge'))} • ${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))}</span>`
+      : mom.previousTotal === 0 && mom.currentTotal === 0
+        ? `<span class="badge badge-muted tabular" data-role="mom-total-badge">${escapeHtml(formatVndPrivacy(0, lang, hideBalances))}</span>`
+        : `<span class="badge ${mom.totalDiff <= 0 ? 'badge-income' : 'badge-expense'} tabular" data-role="mom-total-badge">
+            ${mom.totalPctDelta > 0 ? '+' : ''}${mom.totalPctDelta}% (${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))})
+          </span>`;
 
   return `
     <section class="card cal-card">
@@ -211,20 +223,32 @@ export function renderAnalyticsView(state) {
       }
     </section>
 
-    <div class="kpi-strip">
-      <div class="card">
-        <div class="kpi-label">${escapeHtml(t(lang, 'monthlyIncome'))}</div>
-        <div class="tabular text-income" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</div>
+    <section class="card analytics-summary-card" aria-label="${escapeHtml(t(lang, 'netCashflow'))}">
+      <div class="analytics-net-row">
+        <span class="analytics-net-label">${escapeHtml(t(lang, 'netCashflow'))}</span>
+        <div class="analytics-net-val-wrap">
+          <span class="analytics-net-val tabular ${cashflow.net >= 0 ? 'text-income' : 'text-expense'}">
+            ${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}
+          </span>
+          ${
+            cashflow.income > 0
+              ? `<span class="analytics-savings-pill tabular">${cashflow.savingsRate}%</span>`
+              : ''
+          }
+        </div>
       </div>
-      <div class="card">
-        <div class="kpi-label">${escapeHtml(t(lang, 'monthlyExpense'))}</div>
-        <div class="tabular text-expense" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</div>
+      <div class="analytics-divider" aria-hidden="true"></div>
+      <div class="analytics-io-grid">
+        <div class="analytics-io-col">
+          <span class="analytics-io-label">${escapeHtml(t(lang, 'shortIncomeLabel'))}</span>
+          <span class="analytics-io-val tabular text-income">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</span>
+        </div>
+        <div class="analytics-io-col analytics-io-col--divider">
+          <span class="analytics-io-label">${escapeHtml(t(lang, 'shortExpenseLabel'))}</span>
+          <span class="analytics-io-val tabular text-expense">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</span>
+        </div>
       </div>
-      <div class="card">
-        <div class="kpi-label">${escapeHtml(t(lang, 'netCashflow'))} <span class="tabular">(${cashflow.savingsRate}%)</span></div>
-        <div class="tabular ${cashflow.net >= 0 ? 'text-income' : 'text-expense'}" style="font-size:1.1875rem;font-weight:800;margin-top:4px;overflow-wrap:anywhere;">${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}</div>
-      </div>
-    </div>
+    </section>
 
     <div class="grid-2">
       <section class="card">
@@ -232,12 +256,16 @@ export function renderAnalyticsView(state) {
           <div class="card-header-main">
             <h2 class="card-title">${escapeHtml(t(lang, 'dailyTrendTitle'))}</h2>
           </div>
-          <div style="display:flex;gap:10px;font-size:0.8125rem;font-weight:600;flex-shrink:0;">
+          <div style="display:flex;gap:8px;font-size:0.75rem;font-weight:600;flex-shrink:0;">
             <span class="text-income">● ${escapeHtml(t(lang, 'typeIncome'))}</span>
             <span class="text-expense">● ${escapeHtml(t(lang, 'typeExpense'))}</span>
           </div>
         </div>
-        ${renderDailyCashflowChart(cashflow.byDay, lang)}
+        ${renderDailyCashflowChart(cashflow.byDay, lang, {
+          hideBalances,
+          activeDay: activeDailyChartDay,
+          daysInMonth: cal.daysInMonth,
+        })}
       </section>
 
       <section class="card">
@@ -246,7 +274,7 @@ export function renderAnalyticsView(state) {
             <h2 class="card-title">${escapeHtml(t(lang, 'categoryBreakdownTitle'))}</h2>
           </div>
         </div>
-        ${renderCategoryDonutChart(categoryRows, cashflow.expense, lang, hideBalances)}
+        ${renderCategoryDonutChart(categoryRows, cashflow.expense, lang, hideBalances, selectedDonutCategoryId)}
       </section>
     </div>
 
@@ -255,40 +283,44 @@ export function renderAnalyticsView(state) {
         <div class="card-header-main">
           <h2 class="card-title">${escapeHtml(t(lang, 'momComparisonTitle'))}</h2>
         </div>
-        <span class="badge ${mom.totalDiff <= 0 ? 'badge-income' : 'badge-expense'} tabular">
-          ${mom.totalPctDelta > 0 ? '+' : ''}${mom.totalPctDelta}% (${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))})
-        </span>
+        ${momHeaderBadge}
       </div>
-      <div class="text-muted" style="font-size:0.8125rem;margin-bottom:10px;">
+      <div class="text-muted" style="font-size:0.75rem;margin-bottom:8px;">
         ${escapeHtml(formatMonthLabel(mom.currentMonthKey, lang))} vs ${escapeHtml(formatMonthLabel(mom.prevMonthKey, lang))}
       </div>
 
-      <div style="display:flex;gap:14px;font-size:0.8125rem;font-weight:600;margin-bottom:8px;">
+      <div style="display:flex;gap:12px;font-size:0.75rem;font-weight:600;margin-bottom:6px;">
         <span class="text-expense">━━ ${escapeHtml(t(lang, 'thisMonthLabel'))}</span>
         <span class="text-muted">┄┄ ${escapeHtml(t(lang, 'lastMonthLabel'))}</span>
       </div>
-      ${renderMomPaceChart(mom.paceSeries, lang)}
+      ${renderMomPaceChart(mom.paceSeries, lang, {
+        currentMonthKey: mom.currentMonthKey,
+        hideBalances,
+        activeDay: activeMomChartDay,
+      })}
 
       ${
         mom.categoryDeltas.length > 0
-          ? `<div class="mom-delta-grid" style="margin-top:14px;">
+          ? `<div class="mom-delta-grid" style="margin-top:10px;">
               ${mom.categoryDeltas
                 .map((d) => {
                   const name = lang === 'vi' ? d.category.nameVi : d.category.nameEn;
+                  const deltaBadge =
+                    d.previousAmount === 0 && d.currentAmount > 0
+                      ? `<span class="badge badge-new tabular" data-role="mom-cat-badge">${escapeHtml(t(lang, 'momNewBadge'))}</span>`
+                      : `<span class="badge ${d.diff <= 0 ? 'badge-income' : 'badge-expense'} tabular" data-role="mom-cat-badge">${d.pctDelta > 0 ? '+' : ''}${d.pctDelta}%</span>`;
                   return `
-                  <div class="tx-row" style="justify-content:space-between;">
-                    <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                      ${renderCategoryIcon(d.category, 32)}
-                      <div style="min-width:0;flex:1;">
-                        <div style="font-weight:700;font-size:0.9375rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(name)}</div>
-                        <div class="text-muted tabular" style="font-size:0.8125rem;">
+                  <div class="mom-cat-row">
+                    <div class="mom-cat-lead">
+                      ${renderCategoryIcon(d.category, 28)}
+                      <div class="mom-cat-info">
+                        <div class="mom-cat-name">${escapeHtml(name)}</div>
+                        <div class="mom-cat-sub tabular">
                           ${escapeHtml(formatVndPrivacy(d.currentAmount, lang, hideBalances))} vs ${escapeHtml(formatVndPrivacy(d.previousAmount, lang, hideBalances))}
                         </div>
                       </div>
                     </div>
-                    <span class="badge ${d.diff <= 0 ? 'badge-income' : 'badge-expense'} tabular">
-                      ${d.pctDelta > 0 ? '+' : ''}${d.pctDelta}%
-                    </span>
+                    ${deltaBadge}
                   </div>
                 `;
                 })

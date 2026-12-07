@@ -271,6 +271,11 @@ export const DICTIONARIES = {
     reviewPickWalletTitle: 'Chọn ví đích',
     reviewBankRawLabel: 'Tin nhắn ngân hàng gốc',
     reviewApprovedToast: 'Đã duyệt vào {category}',
+    shortIncomeLabel: 'Thu',
+    shortExpenseLabel: 'Chi',
+    momNewBadge: 'Mới',
+    dayTooltipPrefix: 'Ngày {day}',
+    chartTapHint: 'Chạm vào biểu đồ để xem chi tiết ngày',
   },
 
   en: {
@@ -541,6 +546,11 @@ export const DICTIONARIES = {
     reviewPickWalletTitle: 'Choose Target Wallet',
     reviewBankRawLabel: 'Original Bank Message',
     reviewApprovedToast: 'Approved to {category}',
+    shortIncomeLabel: 'Income',
+    shortExpenseLabel: 'Expense',
+    momNewBadge: 'New',
+    dayTooltipPrefix: 'Day {day}',
+    chartTapHint: 'Tap chart for daily details',
   },
 };
 

@@ -19,6 +19,7 @@ import { toDateKey } from './lib/ledger/balances.js';
 import { parseBankNotification } from './lib/parsers/bank-notifications.js';
 import { parseSmartText } from './lib/parsers/smart-text.js';
 import { renderAnalyticsView } from './ui/analytics-view.js';
+import { formatChartTooltipHtml } from './ui/charts.js';
 import { parseCurrencyValue, resetCurrencyInputsInForm, syncCurrencyInputElement } from './ui/currency-input.js';
 import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/entity-icons.js';
@@ -113,6 +114,9 @@ const state = {
   recurringSheetType: 'expense',
   selectedCalendarDate: null,
   showCalendarHistory: false,
+  selectedDonutCategoryId: null,
+  activeDailyChartDay: null,
+  activeMomChartDay: null,
   showPasteModal: false,
   dataSheetMode: null,
   clearHistoryResetBalances: true,
@@ -161,6 +165,75 @@ function resetWalletSheetFlags() {
   state.editingRecurringId = null;
   state.recurringSheetType = 'expense';
   state.reviewPicker = null;
+}
+
+function resetAnalyticsUiState() {
+  state.selectedDonutCategoryId = null;
+  state.activeDailyChartDay = null;
+  state.activeMomChartDay = null;
+}
+
+function dismissChartTooltipsInDom() {
+  state.activeDailyChartDay = null;
+  state.activeMomChartDay = null;
+  document.querySelectorAll('.chart-wrap').forEach((wrap) => {
+    const tip = wrap.querySelector('[data-role="chart-tooltip"]');
+    const guide = wrap.querySelector('[data-role="chart-guide-line"]');
+    if (tip) tip.hidden = true;
+    if (guide) guide.style.display = 'none';
+  });
+}
+
+function patchChartTooltipInDom(wrap, hitEl) {
+  if (!wrap || !hitEl) return;
+  const chart = hitEl.getAttribute('data-chart') || 'daily';
+  const day = Number(hitEl.getAttribute('data-day') || 0);
+  if (!day) return;
+
+  const stateKey = chart === 'mom' ? 'activeMomChartDay' : 'activeDailyChartDay';
+  const tip = wrap.querySelector('[data-role="chart-tooltip"]');
+  const guide = wrap.querySelector('[data-role="chart-guide-line"]');
+
+  if (state[stateKey] === day) {
+    state[stateKey] = null;
+    if (tip) tip.hidden = true;
+    if (guide) guide.style.display = 'none';
+    return;
+  }
+
+  state[stateKey] = day;
+  const lang = state.snapshot?.settings?.language || 'vi';
+  const hideBalances = Boolean(state.snapshot?.settings?.hideBalances);
+  const svgX = hitEl.getAttribute('data-x') || '0';
+  const xPct = Number(hitEl.getAttribute('data-x-pct') || 50);
+
+  if (guide) {
+    guide.setAttribute('x1', svgX);
+    guide.setAttribute('x2', svgX);
+    guide.style.display = '';
+  }
+
+  if (tip) {
+    tip.innerHTML = formatChartTooltipHtml({
+      chart,
+      day,
+      income: Number(hitEl.getAttribute('data-income') || 0),
+      expense: Number(hitEl.getAttribute('data-expense') || 0),
+      curr: Number(hitEl.getAttribute('data-curr') || 0),
+      prev: Number(hitEl.getAttribute('data-prev') || 0),
+      hasCurr: hitEl.getAttribute('data-has-curr') !== '0',
+      lang,
+      hideBalances,
+    });
+    tip.hidden = false;
+    tip.style.transform = 'none';
+    const wrapW = wrap.clientWidth || 300;
+    const tipW = tip.offsetWidth || 140;
+    const centerPx = (xPct / 100) * wrapW;
+    const maxLeft = Math.max(4, wrapW - tipW - 4);
+    const clampedLeft = Math.max(4, Math.min(maxLeft, centerPx - tipW / 2));
+    tip.style.left = `${Math.round(clampedLeft)}px`;
+  }
 }
 
 function syncVisualViewport() {
@@ -485,6 +558,9 @@ function navigate(route, push = true) {
   state.reviewPicker = null;
   state.dataSheetMode = null;
   state.dataActionError = '';
+  if (route !== 'analytics') {
+    resetAnalyticsUiState();
+  }
   if (route !== 'wallets' && route !== 'overview') {
     resetWalletSheetFlags();
   } else {
@@ -1453,6 +1529,9 @@ document.addEventListener('click', async (e) => {
   if (state.monthMenuOpen && !e.target.closest('.month-pill-wrap') && !e.target.closest('#month-sheet-dialog')) {
     closeMonthMenu();
   }
+  if ((state.activeDailyChartDay || state.activeMomChartDay) && !e.target.closest('.chart-wrap')) {
+    dismissChartTooltipsInDom();
+  }
 
   const navEl = e.target.closest('[data-nav]');
   if (navEl) {
@@ -1491,23 +1570,27 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'pick-month') {
     state.currentMonthKey = actionEl.getAttribute('data-month') || currentIsoMonth();
     state.selectedCalendarDate = null;
+    resetAnalyticsUiState();
     syncUrl(false);
     closeMonthMenu();
   } else if (action === 'prev-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, -1);
     state.selectedCalendarDate = null;
+    resetAnalyticsUiState();
     syncUrl(false);
     renderShell();
     renderMonthSheet();
   } else if (action === 'next-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, 1);
     state.selectedCalendarDate = null;
+    resetAnalyticsUiState();
     syncUrl(false);
     renderShell();
     renderMonthSheet();
   } else if (action === 'current-month') {
     state.currentMonthKey = currentIsoMonth();
     state.selectedCalendarDate = null;
+    resetAnalyticsUiState();
     syncUrl(false);
     closeMonthMenu();
   } else if (action === 'toggle-lang') {
@@ -1832,6 +1915,15 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'toggle-cal-history') {
     state.showCalendarHistory = !state.showCalendarHistory;
     renderShell();
+  } else if (action === 'select-donut-cat') {
+    const catId = actionEl.getAttribute('data-cat-id') || null;
+    state.selectedDonutCategoryId = state.selectedDonutCategoryId === catId ? null : catId;
+    renderShell();
+  } else if (action === 'clear-donut-cat') {
+    state.selectedDonutCategoryId = null;
+    renderShell();
+  } else if (action === 'chart-select-day') {
+    patchChartTooltipInDom(actionEl.closest('.chart-wrap'), actionEl);
   } else if (action === 'post-recurring') {
     await ledgerStore.postRecurringForMonth(actionEl.getAttribute('data-rule-id'), state.currentMonthKey);
   } else if (action === 'set-plan-tab') {
@@ -2025,6 +2117,7 @@ document.addEventListener('click', async (e) => {
       await ledgerStore.clearHistory({ resetWalletBalances: state.clearHistoryResetBalances });
       state.selectedTxId = null;
       state.selectedCalendarDate = null;
+      resetAnalyticsUiState();
       state.expandedRawIds.clear();
       state.reviewDrafts = {};
       state.dataActionBusy = false;
@@ -2061,6 +2154,7 @@ document.addEventListener('click', async (e) => {
       state.planTab = 'budgets';
       state.categoryFilterType = 'expense';
       resetWalletSheetFlags();
+      resetAnalyticsUiState();
       state.walletFilterType = 'all';
       state.walletSearchOpen = false;
       state.walletSearchQuery = '';

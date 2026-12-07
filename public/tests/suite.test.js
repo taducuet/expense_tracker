@@ -28,6 +28,7 @@ import {
   loadLearnedKeywords,
   smartCategorize,
 } from '../src/utils/smartCategorizer.js';
+import { computeNiceChartMax, renderDailyCashflowChart, resolveMtdCutoffDay } from '../src/ui/charts.js';
 
 const results = [];
 
@@ -689,6 +690,31 @@ await test('IDB preserves rawNote/rawBody on approval and supports budget/recurr
 
   store.db?.close();
   indexedDB.deleteDatabase(dbName);
+});
+
+// 16. Chart auto-scaling (computeNiceChartMax) and Month-to-Date pace cutoff (resolveMtdCutoffDay)
+await test('Charts compute nice 1.25x Y-axis max and MTD cutoff stops current month at today', () => {
+  assertEqual(computeNiceChartMax(0), 50000);
+  assertEqual(computeNiceChartMax(25000), 40000);
+  assertEqual(computeNiceChartMax(45000), 60000);
+  assertEqual(computeNiceChartMax(150000), 200000);
+  assertEqual(computeNiceChartMax(70000), 100000);
+  assertEqual(computeNiceChartMax(1200000), 1500000);
+
+  const sampleDayMap = new Map([[7, { day: 7, income: 0, expense: 25000 }]]);
+  const chartHtml = renderDailyCashflowChart(sampleDayMap, 'vi', { daysInMonth: 31 });
+  assert(chartHtml.includes('data-max-val="40000"'), 'Daily 25k chart must auto-scale Y max to 40000');
+
+  const refDate = new Date(2026, 11, 8, 9, 0, 0);
+  const paceSample = Array.from({ length: 31 }, (_, i) => ({
+    day: i + 1,
+    currentCum: i + 1 >= 7 ? 25000 : 0,
+    previousCum: 0,
+  }));
+
+  assertEqual(resolveMtdCutoffDay('2026-12', paceSample, refDate), 8);
+  assertEqual(resolveMtdCutoffDay('2026-11', paceSample, refDate), 30);
+  assertEqual(resolveMtdCutoffDay('2027-01', paceSample, refDate), 0);
 });
 
 const passed = results.filter((r) => r.ok).length;
