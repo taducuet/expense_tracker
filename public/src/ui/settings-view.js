@@ -275,5 +275,142 @@ export function renderSettingsView(state) {
         </form>
       </section>
     </div>
+
+    <section class="card card-danger" data-role="data-management-card">
+      <div class="card-header" style="margin-bottom:6px;">
+        <div class="card-header-main">
+          <h2 class="card-title">${escapeHtml(t(lang, 'dataManagementSection'))}</h2>
+        </div>
+      </div>
+
+      <div class="danger-action-list">
+        <button type="button" class="danger-action-row" data-action="open-clear-history">
+          <span class="danger-action-icon danger-action-icon--warn">${icon('trash', 17)}</span>
+          <span class="danger-action-text">
+            <span class="danger-action-title">${escapeHtml(t(lang, 'clearHistoryTitle'))}</span>
+            <span class="danger-action-sub">${escapeHtml(t(lang, 'clearHistorySub'))}</span>
+          </span>
+          <span class="danger-action-chevron">${icon('chevronRight', 16)}</span>
+        </button>
+
+        <button type="button" class="danger-action-row" data-action="open-reset-app">
+          <span class="danger-action-icon danger-action-icon--danger">${icon('alertTriangle', 17)}</span>
+          <span class="danger-action-text">
+            <span class="danger-action-title danger-action-title--red">${escapeHtml(t(lang, 'resetAppTitle'))}</span>
+            <span class="danger-action-sub">${escapeHtml(t(lang, 'resetAppSub'))}</span>
+          </span>
+          <span class="danger-action-chevron">${icon('chevronRight', 16)}</span>
+        </button>
+      </div>
+    </section>
   `;
+}
+
+export function renderDataActionSheet(state) {
+  const {
+    snapshot,
+    dataSheetMode = null,
+    clearHistoryResetBalances = true,
+    resetConfirmText = '',
+    dataActionBusy = false,
+    dataActionError = '',
+  } = state;
+  if (!snapshot || !dataSheetMode) return '';
+
+  const lang = snapshot.settings.language || 'vi';
+
+  if (dataSheetMode === 'clear-history') {
+    const txCount = snapshot.transactions.length;
+    const notifCount = snapshot.notificationRecords.length;
+    return `
+      <div class="sheet-body">
+        <div class="sheet-drag-handle" aria-hidden="true"></div>
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="card-header-main" style="display:flex;align-items:center;gap:8px;">
+            <span class="danger-action-icon danger-action-icon--warn" style="width:30px;height:30px;">${icon('trash', 15)}</span>
+            <h2 id="data-sheet-title" class="card-title">${escapeHtml(t(lang, 'clearHistoryTitle'))}</h2>
+          </div>
+          <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" ${dataActionBusy ? 'disabled' : ''} aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+        </div>
+
+        <p class="text-secondary" style="margin:0;font-size:0.8125rem;line-height:1.45;">
+          ${escapeHtml(t(lang, 'clearHistorySub'))}
+          <span class="tabular">(${txCount} ${lang === 'vi' ? 'giao dịch' : 'transactions'}, ${notifCount} ${lang === 'vi' ? 'biến động' : 'alerts'})</span>
+        </p>
+
+        <label class="toggle-row" style="background:var(--surface-elevated);border:var(--border-card);border-radius:var(--radius-box);padding:4px 12px;">
+          <span style="font-size:0.8125rem;">${escapeHtml(t(lang, 'clearHistoryResetToggle'))}</span>
+          <input
+            type="checkbox"
+            role="switch"
+            class="toggle-switch"
+            data-action="toggle-clear-reset-balances"
+            ${clearHistoryResetBalances ? 'checked' : ''}
+            ${dataActionBusy ? 'disabled' : ''}
+          />
+        </label>
+
+        ${dataActionError ? `<p class="field-error" role="alert">${escapeHtml(dataActionError)}</p>` : ''}
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost" data-action="close-modals" ${dataActionBusy ? 'disabled' : ''}>${escapeHtml(t(lang, 'cancel'))}</button>
+          <button type="button" class="btn btn-danger" data-action="confirm-clear-history" ${dataActionBusy ? 'disabled' : ''}>
+            ${icon('trash', 15)}
+            <span>${escapeHtml(dataActionBusy ? t(lang, 'processing') : t(lang, 'clearHistoryConfirmBtn'))}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (dataSheetMode === 'reset-app') {
+    const normalizedConfirm = String(resetConfirmText || '').trim().toUpperCase();
+    const canConfirm = !dataActionBusy && (normalizedConfirm === 'RESET' || normalizedConfirm === 'XOA' || normalizedConfirm === 'XÓA');
+    return `
+      <div class="sheet-body">
+        <div class="sheet-drag-handle" aria-hidden="true"></div>
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="card-header-main" style="display:flex;align-items:center;gap:8px;">
+            <span class="danger-action-icon danger-action-icon--danger" style="width:30px;height:30px;">${icon('alertTriangle', 15)}</span>
+            <h2 id="data-sheet-title" class="card-title">${escapeHtml(t(lang, 'resetAppTitle'))}</h2>
+          </div>
+          <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" ${dataActionBusy ? 'disabled' : ''} aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+        </div>
+
+        <div class="dash-alert dash-alert--danger" style="align-items:flex-start;">
+          <div class="dash-alert-sub dash-alert-sub--danger" style="white-space:normal;line-height:1.4;">
+            ${escapeHtml(t(lang, 'resetAppWarning'))}
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label" for="reset-confirm-input">${escapeHtml(t(lang, 'resetAppConfirmLabel'))}</label>
+          <input
+            id="reset-confirm-input"
+            class="input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            data-action="reset-confirm-input"
+            data-initial-focus
+            value="${escapeHtml(resetConfirmText)}"
+            placeholder="RESET"
+            ${dataActionBusy ? 'disabled' : ''}
+          />
+        </div>
+
+        ${dataActionError ? `<p class="field-error" role="alert">${escapeHtml(dataActionError)}</p>` : ''}
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost" data-action="close-modals" ${dataActionBusy ? 'disabled' : ''}>${escapeHtml(t(lang, 'cancel'))}</button>
+          <button type="button" class="btn btn-danger" data-role="confirm-reset-btn" data-action="confirm-reset-app" ${canConfirm ? '' : 'disabled'}>
+            ${icon('alertTriangle', 15)}
+            <span>${escapeHtml(dataActionBusy ? t(lang, 'processing') : t(lang, 'resetAppConfirmBtn'))}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  return '';
 }

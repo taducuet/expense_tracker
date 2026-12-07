@@ -13,6 +13,7 @@ import {
 import { parseBankNotification } from '../parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
 import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
+import { computeWalletSummaries } from '../ledger/balances.js';
 
 function normalizeWalletName(str) {
   return String(str || '')
@@ -199,7 +200,9 @@ export class LocalLedgerStore {
     if (existingCats.length === 0) storesToSeed.push(['categories', DEFAULT_CATEGORIES]);
     if (existingRules.length === 0) storesToSeed.push(['category_rules', DEFAULT_CATEGORY_RULES]);
     if (!existingSettings) storesToSeed.push(['settings', [DEFAULT_SETTINGS]]);
-    if (existingBudgets.length === 0) storesToSeed.push(['budgets', DEFAULT_BUDGETS]);
+    if (existingBudgets.length === 0 && !existingSettings?.skipDefaultBudgetsSeed) {
+      storesToSeed.push(['budgets', DEFAULT_BUDGETS]);
+    }
 
     if (storesToSeed.length === 0) return;
 
@@ -872,6 +875,176 @@ export class LocalLedgerStore {
       await this.remove('sync_outbox', id, false);
     }
     this.notify({ type: 'sync' });
+  }
+
+  /**
+   * Delete all transactions & notification alerts while retaining wallets, categories, rules, and settings.
+   * Optionally resets wallet opening balances or preserves each wallet's current computed balance as its new openingBalance.
+   */
+  async clearHistory({ resetWalletBalances = true } = {}) {
+    await this.init();
+    const [wallets, transactions, notificationRecords, recurringRules, userSettings, outbox] =
+      await Promise.all([
+        this.getAll('wallets'),
+        this.getAll('transactions'),
+        this.getAll('notification_records'),
+        this.getAll('recurring_rules'),
+        this.getById('settings', 'user_settings'),
+        this.getAll('sync_outbox'),
+      ]);
+
+    const summaryById = new Map(
+      computeWalletSummaries(wallets, transactions, notificationRecords).map((w) => [w.id, w])
+    );
+    const cloudEnabled = Boolean(userSettings?.supabaseUrl && userSettings?.supabaseAnonKey);
+    const nowIso = new Date().toISOString();
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(
+        ['transactions', 'notification_records', 'wallets', 'recurring_rules', 'sync_outbox'],
+        'readwrite'
+      );
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      tx.objectStore('transactions').clear();
+      tx.objectStore('notification_records').clear();
+
+      const wStore = tx.objectStore('wallets');
+      const rStore = tx.objectStore('recurring_rules');
+      const oStore = tx.objectStore('sync_outbox');
+
+      for (const w of wallets) {
+        const nextOpening = resetWalletBalances
+          ? Math.round(Number(w.openingBalance) || 0)
+          : Math.round(summaryById.get(w.id)?.approvedBalance ?? (Number(w.openingBalance) || 0));
+        const nextWallet = {
+          ...w,
+          openingBalance: nextOpening,
+          latestBankBalance: null,
+          latestBankBalanceAt: null,
+          updatedAt: nowIso,
+        };
+        wStore.put(nextWallet);
+        if (cloudEnabled) {
+          oStore.put({
+            id: `wallets:${nextWallet.id}`,
+            table: 'wallets',
+            recordId: nextWallet.id,
+            op: 'upsert',
+            payload: nextWallet,
+            createdAt: nowIso,
+          });
+        }
+      }
+
+      for (const rule of recurringRules) {
+        if (rule.lastPostedMonth !== null) {
+          const nextRule = { ...rule, lastPostedMonth: null, updatedAt: nowIso };
+          rStore.put(nextRule);
+          if (cloudEnabled) {
+            oStore.put({
+              id: `recurring_rules:${nextRule.id}`,
+              table: 'recurring_rules',
+              recordId: nextRule.id,
+              op: 'upsert',
+              payload: nextRule,
+              createdAt: nowIso,
+            });
+          }
+        }
+      }
+
+      for (const item of outbox) {
+        if (item.table === 'transactions' || item.table === 'notification_records') {
+          oStore.delete(item.id);
+        }
+      }
+
+      if (cloudEnabled) {
+        for (const item of transactions) {
+          oStore.put({
+            id: `transactions:${item.id}`,
+            table: 'transactions',
+            recordId: item.id,
+            op: 'delete',
+            payload: { id: item.id },
+            createdAt: nowIso,
+          });
+        }
+        for (const item of notificationRecords) {
+          oStore.put({
+            id: `notification_records:${item.id}`,
+            table: 'notification_records',
+            recordId: item.id,
+            op: 'delete',
+            payload: { id: item.id },
+            createdAt: nowIso,
+          });
+        }
+      }
+    });
+
+    this.notify({ type: 'history_cleared', resetWalletBalances });
+    return {
+      clearedTransactions: transactions.length,
+      clearedNotifications: notificationRecords.length,
+    };
+  }
+
+  /**
+   * Erase all wallets, transactions, notification records, budgets, recurring rules, and custom categories/rules,
+   * leaving clean system categories/rules/settings in an empty onboarding state.
+   */
+  async resetAllData() {
+    await this.init();
+    const nowIso = new Date().toISOString();
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(STORE_NAMES, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      for (const storeName of STORE_NAMES) {
+        tx.objectStore(storeName).clear();
+      }
+
+      const catStore = tx.objectStore('categories');
+      for (const cat of DEFAULT_CATEGORIES) {
+        catStore.put({ ...cat, updatedAt: cat.updatedAt || nowIso });
+      }
+
+      const ruleStore = tx.objectStore('category_rules');
+      for (const rule of DEFAULT_CATEGORY_RULES) {
+        ruleStore.put({ ...rule, updatedAt: rule.updatedAt || nowIso });
+      }
+
+      tx.objectStore('settings').put({
+        ...DEFAULT_SETTINGS,
+        id: 'user_settings',
+        walletsMigratedV2: true,
+        skipDefaultBudgetsSeed: true,
+        updatedAt: nowIso,
+      });
+    });
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('iet_')) {
+            localStorage.removeItem(key);
+          }
+        }
+      } catch (_) {
+        // ignore storage errors
+      }
+    }
+
+    this.notify({ type: 'data_reset' });
+    return { ok: true };
   }
 }
 

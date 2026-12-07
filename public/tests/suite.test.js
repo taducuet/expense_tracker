@@ -14,6 +14,12 @@ import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../
 import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
 import { isAndroidApp, getAndroidStatus, consumeAndroidNotifications } from '../src/lib/native/android-bridge.js';
 import { renderCategoryIcon, renderWalletIcon } from '../src/ui/entity-icons.js';
+import {
+  parseCurrencyValue,
+  formatCurrencyInput,
+  computeQuickAmountSuggestions,
+  computeCaretPosition,
+} from '../src/ui/currency-input.js';
 
 const results = [];
 
@@ -500,6 +506,84 @@ await test('Monthly Calendar grid (T2..CN), branded wallet/category icons & cust
   assertEqual(savedCat?.color, '#EF4444');
 
   store.db?.close();
+  indexedDB.deleteDatabase(dbName);
+});
+
+// 12. Banking CurrencyInput parsing, formatting, caret preservation, and quick suggestions
+await test('CurrencyInput exact parsing, vi-VN formatting, allowNegative & quick suggestions', () => {
+  assertEqual(parseCurrencyValue('17218723'), 17218723);
+  assertEqual(parseCurrencyValue('17.218.723'), 17218723);
+  assertEqual(parseCurrencyValue('17,218,723 VND'), 17218723);
+  assertEqual(parseCurrencyValue('1'), 1);
+  assertEqual(formatCurrencyInput('17218723'), '17.218.723');
+  assertEqual(formatCurrencyInput('17,218,723 VND'), '17.218.723');
+  assertEqual(formatCurrencyInput('-250000', { allowNegative: true }), '-250.000');
+  assertEqual(parseCurrencyValue('-250.000 đ', { allowNegative: true }), -250000);
+  assertEqual(parseCurrencyValue('-250.000 đ', { allowNegative: false }), 250000);
+
+  // Mid-string caret preservation when inserting a digit
+  const caret = computeCaretPosition('1721.872', 3, '172.187', false);
+  assertEqual(caret, 3);
+
+  const sugg = computeQuickAmountSuggestions('172');
+  assertEqual(sugg.length, 3);
+  assertEqual(sugg[0].value, 172000);
+  assertEqual(sugg[0].label, '172.000');
+  assertEqual(sugg[1].label, '1.720.000');
+  assertEqual(sugg[2].label, '17.200.000');
+  assertEqual(computeQuickAmountSuggestions('17218').length, 0);
+});
+
+// 13. Data Management: clearHistory (both toggle modes) and resetAllData persistence
+await test('LocalLedgerStore.clearHistory & resetAllData persistence semantics', async () => {
+  const dbName = `iet_data_mgmt_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.updateSettings({ language: 'en', theme: 'light' });
+  const w = await store.addWallet({ name: 'Test BIDV', type: 'bank', openingBalance: 1000000 });
+  await store.addManualTransaction({ type: 'expense', amount: 250000, walletId: w.id, note: 'Test expense' });
+  await store.ingestRawNotification({
+    app: 'BIDV',
+    body: 'TK 215xxx3578 tai BIDV -100,000VND vao 18:17 29/11/2026. So du:500,000VND. ND: Cafe',
+  });
+
+  // 1) clearHistory keeping current balance as new openingBalance (toggle OFF)
+  await store.clearHistory({ resetWalletBalances: false });
+  let snap = await store.getSnapshot();
+  assertEqual(snap.transactions.length, 0, 'Transactions should be empty after clearHistory');
+  assertEqual(snap.notificationRecords.length, 0, 'Notifications should be empty after clearHistory');
+  const wAfterKeep = snap.wallets.find((item) => item.id === w.id);
+  assertEqual(wAfterKeep.openingBalance, 750000, 'Current balance preserved as openingBalance when toggle OFF');
+  assertEqual(wAfterKeep.latestBankBalance, null, 'Bank balance snapshot cleared');
+  assertEqual(snap.settings.language, 'en', 'Language setting preserved');
+
+  // 2) clearHistory resetting to stored openingBalance (toggle ON)
+  await store.addManualTransaction({ type: 'expense', amount: 150000, walletId: w.id, note: 'Second expense' });
+  await store.clearHistory({ resetWalletBalances: true });
+  snap = await store.getSnapshot();
+  assertEqual(snap.transactions.length, 0);
+  const wAfterResetBal = snap.wallets.find((item) => item.id === w.id);
+  assertEqual(wAfterResetBal.openingBalance, 750000, 'Opening balance retained when toggle ON');
+
+  // 3) resetAllData wipes wallets, transactions, budgets, settings and stays clean across reload
+  await store.resetAllData();
+  snap = await store.getSnapshot();
+  assertEqual(snap.wallets.length, 0, 'Wallets cleared after resetAllData');
+  assertEqual(snap.transactions.length, 0);
+  assertEqual(snap.notificationRecords.length, 0);
+  assertEqual(snap.budgets.length, 0, 'Budgets cleared after resetAllData');
+  assert(snap.categories.length > 0, 'System categories preserved');
+  assertEqual(snap.settings.theme, 'dark', 'Settings reverted to DEFAULT_SETTINGS');
+
+  // Simulate page reload re-init
+  const reloadedStore = new LocalLedgerStore(dbName);
+  await reloadedStore.init();
+  const reloadedSnap = await reloadedStore.getSnapshot();
+  assertEqual(reloadedSnap.wallets.length, 0, 'Wallets remain empty across reload');
+  assertEqual(reloadedSnap.budgets.length, 0, 'Budgets remain empty across reload (skipDefaultBudgetsSeed)');
+
+  store.db?.close();
+  reloadedStore.db?.close();
   indexedDB.deleteDatabase(dbName);
 });
 

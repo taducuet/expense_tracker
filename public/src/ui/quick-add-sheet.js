@@ -4,6 +4,7 @@ import { formatVnd } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { parseSmartText } from '../lib/parsers/smart-text.js';
 import { escapeHtml } from './dom.js';
+import { renderCurrencyInput } from './currency-input.js';
 import { renderCategoryIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
 
@@ -92,14 +93,27 @@ export function renderQuickAddSheet(state) {
             <input id="qa-create-wallet-name" class="input" name="name" data-initial-focus placeholder="${escapeHtml(t(lang, 'walletNamePlaceholder'))}" required />
           </div>
           <div class="form-grid-2">
-            <select class="select" name="type" aria-label="Wallet type">
-              <option value="bank">${escapeHtml(t(lang, 'walletTypeBank'))}</option>
-              <option value="ewallet">${escapeHtml(t(lang, 'walletTypeEwallet'))}</option>
-              <option value="savings">${escapeHtml(t(lang, 'walletTypeSavings'))}</option>
-              <option value="investment">${escapeHtml(t(lang, 'walletTypeInvestment'))}</option>
-              <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
-            </select>
-            <input class="input tabular" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="${escapeHtml(t(lang, 'openingBalance'))} (VND)" value="0" />
+            <div>
+              <label class="field-label" for="qa-create-wallet-type">${escapeHtml(t(lang, 'entryTypeLabel'))}</label>
+              <select id="qa-create-wallet-type" class="select" name="type" aria-label="Wallet type">
+                <option value="bank">${escapeHtml(t(lang, 'walletTypeBank'))}</option>
+                <option value="ewallet">${escapeHtml(t(lang, 'walletTypeEwallet'))}</option>
+                <option value="savings">${escapeHtml(t(lang, 'walletTypeSavings'))}</option>
+                <option value="investment">${escapeHtml(t(lang, 'walletTypeInvestment'))}</option>
+                <option value="cash">${escapeHtml(t(lang, 'walletTypeCash'))}</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="qa-create-wallet-opening">${escapeHtml(t(lang, 'openingBalance'))} (VND)</label>
+              ${renderCurrencyInput({
+                id: 'qa-create-wallet-opening',
+                name: 'openingBalance',
+                value: '',
+                placeholder: '0',
+                allowNegative: true,
+                lang,
+              })}
+            </div>
           </div>
           <button type="submit" class="btn btn-primary">
             ${icon('plus', 18)}
@@ -209,23 +223,17 @@ export function renderQuickAddSheet(state) {
 
           <div class="qa-amount-field">
             <label class="field-label" for="qa-amount-input">${escapeHtml(t(lang, 'amountLabel'))}</label>
-            <div class="qa-amount-input-row">
-              <input
-                id="qa-amount-input"
-                class="qa-amount-input tabular ${amountColorClass}"
-                name="amount"
-                type="text"
-                inputmode="numeric"
-                pattern="[0-9.,]*"
-                enterkeyhint="done"
-                autocomplete="off"
-                data-action="qa-amount"
-                data-initial-focus
-                value="${escapeHtml(formattedAmountInput)}"
-                placeholder="0"
-              />
-              <span class="qa-amount-currency" aria-hidden="true">₫</span>
-            </div>
+            ${renderCurrencyInput({
+              id: 'qa-amount-input',
+              name: 'amount',
+              value: manualAmount > 0 ? manualAmount : rawDigits === '0' ? '0' : '',
+              placeholder: '0',
+              allowNegative: false,
+              variant: 'hero',
+              inputClass: amountColorClass,
+              extraAttrs: 'data-action="qa-amount" data-initial-focus',
+              lang,
+            })}
           </div>
 
           <div class="wallet-pills" role="group" aria-label="${escapeHtml(t(lang, 'walletLabel'))}">

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'iet-pwa-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v13`;
+const CACHE_NAME = `${CACHE_PREFIX}v14`;
 const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
 const APP_ASSETS = new Set([
   '/styles/tokens.css',
@@ -23,6 +23,7 @@ const APP_ASSETS = new Set([
   '/src/lib/parsers/transfer-matcher.js',
   '/src/ui/analytics-view.js',
   '/src/ui/charts.js',
+  '/src/ui/currency-input.js',
   '/src/ui/dom.js',
   '/src/ui/entity-icons.js',
   '/src/ui/icons.js',

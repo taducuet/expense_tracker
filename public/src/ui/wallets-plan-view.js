@@ -3,6 +3,7 @@ import { formatVndPrivacy } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { computeBudgetProgress, computeWalletSummaries } from '../lib/ledger/balances.js';
 import { escapeHtml, formatMonthLabel } from './dom.js';
+import { renderCurrencyInput } from './currency-input.js';
 import {
   CATEGORY_COLOR_SWATCHES,
   CATEGORY_ICON_OPTIONS,
@@ -138,17 +139,17 @@ export function renderWalletActionSheet(state) {
           <input type="hidden" name="walletId" value="${escapeHtml(wallet.id)}" />
           <div>
             <label class="field-label" for="edit-opening-input">${escapeHtml(t(lang, 'openingBalance'))} (VND)</label>
-            <input
-              id="edit-opening-input"
-              class="input tabular"
-              name="openingBalance"
-              type="number"
-              inputmode="numeric"
-              step="1000"
-              data-initial-focus
-              value="${escapeHtml(String(wallet.openingBalance || 0))}"
-              required
-            />
+            ${renderCurrencyInput({
+              id: 'edit-opening-input',
+              name: 'openingBalance',
+              value: wallet.openingBalance ?? 0,
+              placeholder: '0',
+              required: true,
+              allowNegative: true,
+              emptyAsZero: true,
+              extraAttrs: 'data-initial-focus',
+              lang,
+            })}
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-ghost" data-action="close-modals">${escapeHtml(t(lang, 'cancel'))}</button>
@@ -212,7 +213,14 @@ export function renderWalletActionSheet(state) {
           </div>
           <div>
             <label class="field-label" for="add-wallet-opening">${escapeHtml(t(lang, 'openingBalance'))} (VND)</label>
-            <input id="add-wallet-opening" class="input tabular" name="openingBalance" type="number" inputmode="numeric" step="1000" placeholder="0" value="0" />
+            ${renderCurrencyInput({
+              id: 'add-wallet-opening',
+              name: 'openingBalance',
+              value: '',
+              placeholder: '0',
+              allowNegative: true,
+              lang,
+            })}
           </div>
           <div>
             <div class="field-label">${escapeHtml(t(lang, 'chooseIcon'))} (${lang === 'vi' ? 'tuỳ chọn cho ví khác' : 'optional custom icon'})</div>
@@ -612,7 +620,16 @@ export function renderWalletsPlanView(state) {
               .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`)
               .join('')}
           </select>
-          <input class="input tabular" name="limitAmount" type="number" inputmode="numeric" step="50000" min="10000" placeholder="VND" required />
+          ${renderCurrencyInput({
+            id: 'budget-limit-input',
+            name: 'limitAmount',
+            value: '',
+            placeholder: 'VND',
+            required: true,
+            allowNegative: false,
+            ariaLabel: t(lang, 'budgetsTitle'),
+            lang,
+          })}
           <button type="submit" class="btn btn-primary btn-sm" style="grid-column:1 / -1;">${escapeHtml(t(lang, 'save'))}</button>
         </form>
       </section>
@@ -671,7 +688,16 @@ export function renderWalletsPlanView(state) {
             ? `<div class="text-muted" style="font-size:0.875rem;">${escapeHtml(t(lang, 'needWalletForQuickAdd'))}</div>`
             : `<form data-form="add-recurring" class="form-grid-2">
                 <input class="input" name="title" placeholder="${lang === 'vi' ? 'Tên khoản định kỳ (VD: Lương)' : 'Title (e.g. Salary)'}" required />
-                <input class="input tabular" name="amount" type="number" inputmode="numeric" step="10000" min="1000" placeholder="VND" required />
+                ${renderCurrencyInput({
+                  id: 'recurring-amount-input',
+                  name: 'amount',
+                  value: '',
+                  placeholder: 'VND',
+                  required: true,
+                  allowNegative: false,
+                  ariaLabel: t(lang, 'amountLabel'),
+                  lang,
+                })}
                 <select class="select" name="type">
                   <option value="expense">${escapeHtml(t(lang, 'typeExpense'))}</option>
                   <option value="income">${escapeHtml(t(lang, 'typeIncome'))}</option>

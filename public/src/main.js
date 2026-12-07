@@ -19,13 +19,14 @@ import { toDateKey } from './lib/ledger/balances.js';
 import { parseBankNotification } from './lib/parsers/bank-notifications.js';
 import { parseSmartText } from './lib/parsers/smart-text.js';
 import { renderAnalyticsView } from './ui/analytics-view.js';
+import { parseCurrencyValue, resetCurrencyInputsInForm, syncCurrencyInputElement } from './ui/currency-input.js';
 import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/entity-icons.js';
 import { icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewView } from './ui/review-view.js';
-import { renderSettingsView } from './ui/settings-view.js';
+import { renderDataActionSheet, renderSettingsView } from './ui/settings-view.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 
 const ROUTE_PATHS = {
@@ -103,6 +104,11 @@ const state = {
   selectedCalendarDate: null,
   showCalendarHistory: false,
   showPasteModal: false,
+  dataSheetMode: null,
+  clearHistoryResetBalances: true,
+  resetConfirmText: '',
+  dataActionBusy: false,
+  dataActionError: '',
   toast: null,
   toastTimer: null,
   snapshot: null,
@@ -149,6 +155,7 @@ let pasteDialog = null;
 let txDetailDialog = null;
 let monthDialog = null;
 let walletSheetDialog = null;
+let dataSheetDialog = null;
 let toastRoot = null;
 let lastDialogOpener = null;
 
@@ -224,10 +231,15 @@ function ensureMount() {
   walletSheetDialog.className = 'sheet-dialog';
   walletSheetDialog.setAttribute('aria-labelledby', 'wallet-sheet-title');
 
+  dataSheetDialog = document.createElement('dialog');
+  dataSheetDialog.id = 'data-sheet-dialog';
+  dataSheetDialog.className = 'sheet-dialog';
+  dataSheetDialog.setAttribute('aria-labelledby', 'data-sheet-title');
+
   toastRoot = document.createElement('div');
   toastRoot.id = 'toast-root';
 
-  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, monthDialog, walletSheetDialog, toastRoot);
+  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, monthDialog, walletSheetDialog, dataSheetDialog, toastRoot);
 
   quickAddDialog.addEventListener('close', () => {
     if (state.quickAdd.open) {
@@ -295,6 +307,22 @@ function ensureMount() {
   });
   walletSheetDialog.addEventListener('click', (e) => {
     if (e.target === walletSheetDialog) closeWalletSheet();
+  });
+
+  dataSheetDialog.addEventListener('cancel', (e) => {
+    if (state.dataActionBusy) e.preventDefault();
+  });
+  dataSheetDialog.addEventListener('close', () => {
+    if (state.dataSheetMode) {
+      state.dataSheetMode = null;
+      state.resetConfirmText = '';
+      state.dataActionError = '';
+      dataSheetDialog.innerHTML = '';
+      restoreOpenerFocus();
+    }
+  });
+  dataSheetDialog.addEventListener('click', (e) => {
+    if (e.target === dataSheetDialog && !state.dataActionBusy) closeDataSheet();
   });
 }
 
@@ -426,6 +454,8 @@ function navigate(route, push = true) {
   state.route = route;
   state.monthMenuOpen = false;
   state.walletMenuId = null;
+  state.dataSheetMode = null;
+  state.dataActionError = '';
   if (route !== 'wallets' && route !== 'overview') {
     state.showAddWallet = false;
     state.editingOpeningWalletId = null;
@@ -857,6 +887,45 @@ function closeWalletSheet() {
   restoreOpenerFocus();
 }
 
+function renderDataSheet() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.dataSheetMode) {
+    if (dataSheetDialog.open) dataSheetDialog.close();
+    dataSheetDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderDataActionSheet(effectiveState());
+  if (!html) {
+    state.dataSheetMode = null;
+    if (dataSheetDialog.open) dataSheetDialog.close();
+    dataSheetDialog.innerHTML = '';
+    return;
+  }
+
+  const wasOpen = dataSheetDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(dataSheetDialog) : null;
+  dataSheetDialog.innerHTML = html;
+
+  if (!wasOpen) {
+    dataSheetDialog.showModal();
+    const initialEl = dataSheetDialog.querySelector('[data-initial-focus]') || dataSheetDialog.querySelector('input, button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    restoreFocusState(dataSheetDialog, focusSaved);
+  }
+}
+
+function closeDataSheet() {
+  state.dataSheetMode = null;
+  state.resetConfirmText = '';
+  state.dataActionError = '';
+  if (dataSheetDialog?.open) dataSheetDialog.close();
+  if (dataSheetDialog) dataSheetDialog.innerHTML = '';
+  restoreOpenerFocus();
+}
+
 function openQuickAdd(openerEl = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
@@ -918,6 +987,7 @@ function renderAll() {
   renderTxDetailModal();
   renderMonthSheet();
   renderWalletSheet();
+  renderDataSheet();
   renderToast();
 }
 
@@ -1224,6 +1294,7 @@ document.addEventListener('click', async (e) => {
     ) {
       closeWalletSheet();
     }
+    if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
     return;
   }
 
@@ -1578,62 +1649,155 @@ document.addEventListener('click', async (e) => {
       ),
     ];
     downloadFile(`transactions-${new Date().toISOString().slice(0, 10)}.csv`, rows.join('\n'), 'text/csv;charset=utf-8');
+  } else if (action === 'currency-clear') {
+    const field = actionEl.closest('[data-currency-field]');
+    const inputEl = field?.querySelector('[data-currency-input="true"]');
+    if (inputEl) {
+      inputEl.value = '';
+      syncCurrencyInputElement(inputEl, { preserveCaret: false });
+      if (inputEl.id === 'qa-amount-input') {
+        state.quickAdd.calcExpr = '';
+        const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+      }
+      inputEl.focus({ preventScroll: true });
+    }
+  } else if (action === 'currency-suggest') {
+    const field = actionEl.closest('[data-currency-field]');
+    const inputEl = field?.querySelector('[data-currency-input="true"]');
+    const rawSuggest = actionEl.getAttribute('data-suggest-value') || '';
+    if (inputEl && rawSuggest) {
+      const allowNegative = inputEl.getAttribute('data-allow-negative') === 'true';
+      const isNeg = allowNegative && String(inputEl.value || '').trim().startsWith('-');
+      inputEl.value = isNeg ? `-${rawSuggest}` : rawSuggest;
+      const synced = syncCurrencyInputElement(inputEl, { preserveCaret: false });
+      if (inputEl.id === 'qa-amount-input') {
+        state.quickAdd.calcExpr = synced.digits;
+        const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+        const otherWallets = activeWallets.filter((w) => w.id !== state.quickAdd.walletId);
+        const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
+        if (submitBtn) {
+          submitBtn.disabled = synced.numericValue <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
+        }
+      }
+      inputEl.focus({ preventScroll: true });
+    }
+  } else if (action === 'open-clear-history') {
+    state.dataSheetMode = 'clear-history';
+    state.clearHistoryResetBalances = true;
+    state.dataActionBusy = false;
+    state.dataActionError = '';
+    lastDialogOpener = actionEl;
+    renderDataSheet();
+  } else if (action === 'open-reset-app') {
+    state.dataSheetMode = 'reset-app';
+    state.resetConfirmText = '';
+    state.dataActionBusy = false;
+    state.dataActionError = '';
+    lastDialogOpener = actionEl;
+    renderDataSheet();
+  } else if (action === 'confirm-clear-history') {
+    if (state.dataActionBusy) return;
+    state.dataActionBusy = true;
+    state.dataActionError = '';
+    renderDataSheet();
+    try {
+      if (state.pendingDelete) {
+        clearTimeout(state.pendingDelete.timer);
+        state.pendingDelete = null;
+      }
+      await ledgerStore.clearHistory({ resetWalletBalances: state.clearHistoryResetBalances });
+      state.selectedTxId = null;
+      state.selectedCalendarDate = null;
+      state.expandedRawIds.clear();
+      state.reviewDrafts = {};
+      state.dataActionBusy = false;
+      await refreshSnapshot();
+      closeDataSheet();
+      showToast(t(lang, 'clearHistoryToast'));
+    } catch (err) {
+      state.dataActionBusy = false;
+      state.dataActionError = err?.message || t(lang, 'dataActionErrorGeneric');
+      renderDataSheet();
+    }
+  } else if (action === 'confirm-reset-app') {
+    if (state.dataActionBusy) return;
+    const norm = String(state.resetConfirmText || '').trim().toUpperCase();
+    if (norm !== 'RESET' && norm !== 'XOA' && norm !== 'XÓA') return;
+    state.dataActionBusy = true;
+    state.dataActionError = '';
+    renderDataSheet();
+    try {
+      if (state.pendingDelete) {
+        clearTimeout(state.pendingDelete.timer);
+        state.pendingDelete = null;
+      }
+      await ledgerStore.resetAllData();
+      state.monthMenuOpen = false;
+      state.reviewTab = 'pending';
+      state.expandedRawIds.clear();
+      state.reviewDrafts = {};
+      state.inlineCashText = '';
+      state.inlineCashError = '';
+      state.pasteDraft = '';
+      state.pasteError = '';
+      state.selectedTxId = null;
+      state.showAddWallet = false;
+      state.editingOpeningWalletId = null;
+      state.walletMenuId = null;
+      state.walletFilterType = 'all';
+      state.walletSearchOpen = false;
+      state.walletSearchQuery = '';
+      state.walletsCollapsed = false;
+      state.selectedWalletIcon = '';
+      state.showAddCategory = false;
+      state.editingCategoryId = null;
+      state.selectedCalendarDate = null;
+      state.showCalendarHistory = false;
+      state.showPasteModal = false;
+      state.quickAdd = {
+        open: false,
+        tab: 'calc',
+        type: 'expense',
+        calcExpr: '',
+        walletId: null,
+        toWalletId: null,
+        note: '',
+        overrideCategoryId: null,
+        smartText: '',
+      };
+      state.dataActionBusy = false;
+      await refreshSnapshot();
+      closeDataSheet();
+      navigate('overview', true);
+      showToast(t(lang, 'resetAppToast'));
+    } catch (err) {
+      state.dataActionBusy = false;
+      state.dataActionError = err?.message || t(lang, 'dataActionErrorGeneric');
+      renderDataSheet();
+    }
   }
 });
 
 document.addEventListener('input', (e) => {
   const action = e.target.getAttribute('data-action');
-  if (action === 'qa-amount') {
-    const inputEl = e.target;
-    const lang = state.snapshot?.settings?.language || 'vi';
-    const rawVal = String(inputEl.value || '');
-    const selStart = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : rawVal.length;
-    const digitsBeforeCaret = rawVal.slice(0, selStart).replace(/\D/g, '').length;
-
-    let digits = rawVal.replace(/\D/g, '').slice(0, 12);
-    digits = digits.replace(/^0+(?=\d)/, '');
-    state.quickAdd.calcExpr = digits;
-
-    const amount = digits ? parseInt(digits, 10) : 0;
-    const formatted =
-      amount > 0
-        ? formatVnd(amount, lang, { showSymbol: false })
-        : digits === '0'
-          ? '0'
-          : '';
-
-    if (inputEl.value !== formatted) {
-      inputEl.value = formatted;
-      if (typeof inputEl.setSelectionRange === 'function') {
-        let targetPos = formatted.length;
-        if (digitsBeforeCaret <= 0) {
-          targetPos = 0;
-        } else {
-          let seen = 0;
-          for (let idx = 0; idx < formatted.length; idx++) {
-            if (/\d/.test(formatted[idx])) {
-              seen++;
-              if (seen === digitsBeforeCaret) {
-                targetPos = idx + 1;
-                break;
-              }
-            }
-          }
-        }
-        try {
-          inputEl.setSelectionRange(targetPos, targetPos);
-        } catch (_) {
-          // ignore selection errors
-        }
+  if (e.target.matches('[data-currency-input="true"]')) {
+    const synced = syncCurrencyInputElement(e.target, { preserveCaret: true });
+    if (e.target.id === 'qa-amount-input') {
+      state.quickAdd.calcExpr = synced.digits;
+      const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+      const otherWallets = activeWallets.filter((w) => w.id !== state.quickAdd.walletId);
+      const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
+      if (submitBtn) {
+        submitBtn.disabled = synced.numericValue <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
       }
     }
-
-    const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
-    const otherWallets = activeWallets.filter((w) => w.id !== state.quickAdd.walletId);
-    const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
-    if (submitBtn) {
-      submitBtn.disabled = amount <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
-    }
+  } else if (action === 'reset-confirm-input') {
+    state.resetConfirmText = e.target.value;
+    const norm = state.resetConfirmText.trim().toUpperCase();
+    const canReset = !state.dataActionBusy && (norm === 'RESET' || norm === 'XOA' || norm === 'XÓA');
+    const confirmBtn = dataSheetDialog?.querySelector('[data-role="confirm-reset-btn"]');
+    if (confirmBtn) confirmBtn.disabled = !canReset;
   } else if (action === 'qa-note') {
     state.quickAdd.note = e.target.value;
     if (state.quickAdd.type !== 'transfer' && !state.quickAdd.overrideCategoryId && state.snapshot) {
@@ -1700,7 +1864,9 @@ document.addEventListener('change', async (e) => {
   const field = e.target.getAttribute('data-field');
   const lang = state.snapshot?.settings?.language || 'vi';
 
-  if (action === 'qa-to-wallet') {
+  if (action === 'toggle-clear-reset-balances') {
+    state.clearHistoryResetBalances = Boolean(e.target.checked);
+  } else if (action === 'qa-to-wallet') {
     state.quickAdd.toWalletId = e.target.value;
     renderQuickAddModal();
   } else if (action === 'qa-cat-override') {
@@ -1852,7 +2018,7 @@ document.addEventListener('submit', async (e) => {
       name: String(fd.get('name') || ''),
       type: String(fd.get('type') || 'bank'),
       icon: String(fd.get('icon') || '') || null,
-      openingBalance: Number(fd.get('openingBalance') || 0),
+      openingBalance: parseCurrencyValue(fd.get('openingBalance'), { allowNegative: true }),
       presetId: String(fd.get('presetId') || '') || null,
     });
     if (!state.quickAdd.walletId) state.quickAdd.walletId = created.id;
@@ -1860,8 +2026,7 @@ document.addEventListener('submit', async (e) => {
     showToast(t(lang, 'walletCreatedToast', { name: created.name }));
   } else if (formType === 'edit-opening-balance') {
     const walletId = String(fd.get('walletId') || state.editingOpeningWalletId || '');
-    const rawVal = String(fd.get('openingBalance') || '0');
-    const parsedVal = parseInt(rawVal.replace(/[^\d-]/g, ''), 10) || 0;
+    const parsedVal = parseCurrencyValue(fd.get('openingBalance'), { allowNegative: true });
     if (walletId) {
       state.editingOpeningWalletId = null;
       await ledgerStore.updateWalletOpeningBalance(walletId, parsedVal);
@@ -1873,7 +2038,7 @@ document.addEventListener('submit', async (e) => {
       name: String(fd.get('name') || ''),
       type: String(fd.get('type') || 'bank'),
       icon: String(fd.get('icon') || '') || null,
-      openingBalance: Number(fd.get('openingBalance') || 0),
+      openingBalance: parseCurrencyValue(fd.get('openingBalance'), { allowNegative: true }),
       presetId: String(fd.get('presetId') || '') || null,
     });
     state.selectedWalletIcon = '';
@@ -1895,24 +2060,38 @@ document.addEventListener('submit', async (e) => {
     closeWalletSheet();
     showToast(t(lang, 'categoryCreatedToast', { name: createdCat.nameVi }));
   } else if (formType === 'save-budget') {
+    const limitAmount = parseCurrencyValue(fd.get('limitAmount'));
+    if (limitAmount <= 0) {
+      form.querySelector('[data-currency-input="true"]')?.focus();
+      return;
+    }
     await ledgerStore.saveBudget({
       monthKey: 'default',
       categoryId: String(fd.get('categoryId') || '') || null,
-      limitAmount: Number(fd.get('limitAmount') || 0),
+      limitAmount,
     });
     form.reset();
+    resetCurrencyInputsInForm(form);
+    showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'add-recurring') {
     const firstActiveWallet = state.snapshot.wallets.find((w) => !w.isArchived)?.id || '';
     const selectedWalletId = String(fd.get('walletId') || firstActiveWallet);
     if (!selectedWalletId) return;
+    const amount = parseCurrencyValue(fd.get('amount'));
+    if (amount <= 0) {
+      form.querySelector('[data-currency-input="true"]')?.focus();
+      return;
+    }
     await ledgerStore.saveRecurringRule({
       title: String(fd.get('title') || ''),
-      amount: Number(fd.get('amount') || 0),
+      amount,
       type: String(fd.get('type') || 'expense'),
       walletId: selectedWalletId,
       dayOfMonth: Number(fd.get('dayOfMonth') || 1),
     });
     form.reset();
+    resetCurrencyInputsInForm(form);
+    showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'save-reminder') {
     await ledgerStore.updateSettings({
       dailyReminderEnabled: fd.get('dailyReminderEnabled') === 'on',
@@ -1953,7 +2132,8 @@ document.addEventListener('keydown', (e) => {
     !state.editingOpeningWalletId &&
     !state.walletMenuId &&
     !state.showAddCategory &&
-    !state.editingCategoryId
+    !state.editingCategoryId &&
+    !state.dataSheetMode
   ) {
     e.preventDefault();
     openQuickAdd(document.activeElement);
@@ -1978,6 +2158,8 @@ window.addEventListener('popstate', () => {
   state.walletMenuId = null;
   state.showAddCategory = false;
   state.editingCategoryId = null;
+  state.dataSheetMode = null;
+  state.dataActionError = '';
   renderAll();
 });
 
@@ -2070,6 +2252,10 @@ window.__handleAndroidBack = () => {
     state.editingCategoryId
   ) {
     closeWalletSheet();
+    return true;
+  }
+  if (state.dataSheetMode) {
+    if (!state.dataActionBusy) closeDataSheet();
     return true;
   }
   if (state.monthMenuOpen) {
