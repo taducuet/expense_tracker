@@ -1,14 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" fill="none">
   <defs>
-    <linearGradient id="g1" x1="0" y1="0" x2="192" y2="192" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0EA5E9"/>
-      <stop offset="100%" stop-color="#10B981"/>
+    <radialGradient id="stcGlow192" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(42 36) rotate(45) scale(170)">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#4ADE80" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="stcBorder192" x1="16" y1="16" x2="176" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#4ADE80" stop-opacity="0.55"/>
     </linearGradient>
   </defs>
-  <rect width="192" height="192" rx="44" fill="#080B11"/>
-  <rect x="18" y="18" width="156" height="156" rx="34" fill="url(#g1)" fill-opacity="0.16" stroke="url(#g1)" stroke-width="4"/>
-  <path d="M52 72C52 63.1634 59.1634 56 68 56H128C136.837 56 144 63.1634 144 72V122C144 130.837 136.837 138 128 138H68C59.1634 138 52 130.837 52 122V72Z" stroke="#F8FAFC" stroke-width="8"/>
-  <path d="M114 97C114 90.3726 119.373 85 126 85H144V109H126C119.373 109 114 103.627 114 97Z" fill="#10B981"/>
-  <circle cx="126" cy="97" r="4" fill="#080B11"/>
-  <path d="M72 82H98M72 104H88" stroke="#38BDF8" stroke-width="8" stroke-linecap="round"/>
+  <rect width="192" height="192" rx="44" fill="#000000"/>
+  <rect width="192" height="192" rx="44" fill="url(#stcGlow192)"/>
+  <rect x="14" y="14" width="164" height="164" rx="34" fill="#111113" stroke="url(#stcBorder192)" stroke-width="2.5"/>
+  <!-- Ledger Book Silhouette -->
+  <rect x="46" y="48" width="100" height="96" rx="18" fill="#1C1C1E" stroke="#F4F4F5" stroke-width="8"/>
+  <path d="M70 50V142" stroke="#F4F4F5" stroke-width="6.5" stroke-opacity="0.88"/>
+  <!-- Thu (Income - Emerald) -->
+  <path d="M88 80H126M116 70L126 80L116 90" stroke="#4ADE80" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Chi (Expense - Sapphire Blue) -->
+  <path d="M126 112H88M98 102L88 112L98 122" stroke="#60A5FA" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

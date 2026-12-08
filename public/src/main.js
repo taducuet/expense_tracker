@@ -27,7 +27,7 @@ import { formatChartTooltipHtml } from './ui/charts.js';
 import { parseCurrencyValue, resetCurrencyInputsInForm, syncCurrencyInputElement } from './ui/currency-input.js';
 import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/entity-icons.js';
-import { icon } from './ui/icons.js';
+import { brandMark, icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewCatChipInner, renderReviewPickerSheet, renderReviewView } from './ui/review-view.js';
@@ -508,9 +508,68 @@ function restoreFocusState(container, saved) {
   }
 }
 
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+const dialogCloseTimers = new WeakMap();
+
+function cancelDialogClose(dialogEl) {
+  if (!dialogEl) return;
+  const timer = dialogCloseTimers.get(dialogEl);
+  if (timer) {
+    clearTimeout(timer);
+    dialogCloseTimers.delete(dialogEl);
+  }
+  dialogEl.classList.remove('is-closing');
+}
+
+function closeDialogWithMotion(dialogEl, onClosed) {
+  if (!dialogEl) return;
+  if (!dialogEl.open) {
+    cancelDialogClose(dialogEl);
+    dialogEl.innerHTML = '';
+    if (onClosed) onClosed();
+    return;
+  }
+  if (prefersReducedMotion()) {
+    cancelDialogClose(dialogEl);
+    dialogEl.close();
+    dialogEl.innerHTML = '';
+    if (onClosed) onClosed();
+    return;
+  }
+  cancelDialogClose(dialogEl);
+  dialogEl.classList.add('is-closing');
+  const timer = setTimeout(() => {
+    dialogCloseTimers.delete(dialogEl);
+    dialogEl.classList.remove('is-closing');
+    if (dialogEl.open) dialogEl.close();
+    dialogEl.innerHTML = '';
+    if (onClosed) onClosed();
+  }, 150);
+  dialogCloseTimers.set(dialogEl, timer);
+}
+
+let toastLeaveTimer = null;
+let lastRenderedRoute = null;
+
 function renderToast() {
   ensureMount();
+  if (toastLeaveTimer) {
+    clearTimeout(toastLeaveTimer);
+    toastLeaveTimer = null;
+  }
   if (!state.toast) {
+    const existing = toastRoot.querySelector('.toast-banner');
+    if (existing && !prefersReducedMotion()) {
+      existing.classList.add('is-leaving');
+      toastLeaveTimer = setTimeout(() => {
+        toastLeaveTimer = null;
+        if (!state.toast) toastRoot.innerHTML = '';
+      }, 150);
+      return;
+    }
     toastRoot.innerHTML = '';
     return;
   }
@@ -611,6 +670,9 @@ function renderShell() {
   ];
   const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
   const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
+  const routeChanged = lastRenderedRoute !== null && lastRenderedRoute !== state.route;
+  lastRenderedRoute = state.route;
+
   const renderMobileNavTab = (item) => `
     <a href="${escapeHtml(buildHref(item.id))}" class="nav-tab ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
       <span class="nav-indicator">
@@ -626,7 +688,7 @@ function renderShell() {
     <div class="app-shell${state.route === 'overview' ? ' is-dashboard-hero' : ''}">
       <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
         <div class="brand-lockup" style="padding:0 12px;">
-          <div class="brand-mark">${icon('wallet', 18)}</div>
+          <div class="brand-mark">${brandMark(32)}</div>
           <div>
             <div class="brand-title">${escapeHtml(t(lang, 'appName'))}</div>
             <div class="text-muted" style="font-size:0.6875rem;">${escapeHtml(t(lang, 'appSubtitle'))}</div>
@@ -656,7 +718,7 @@ function renderShell() {
       <div class="main-column">
         <header class="top-bar">
           <div class="top-bar-inner">
-            <div class="brand-wordmark">${escapeHtml(t(lang, 'appName'))}</div>
+            <div class="brand-wordmark">${brandMark(22, 'brand-wordmark-icon')}<span>${escapeHtml(t(lang, 'appName'))}</span></div>
             <div class="top-bar-route">${escapeHtml(activeRouteLabel)}</div>
             <div class="top-actions">
               ${
@@ -683,7 +745,7 @@ function renderShell() {
           </div>
         </header>
 
-        <main class="content-container">
+        <main class="content-container${routeChanged ? ' is-route-entering' : ''}">
           ${mainHtml}
         </main>
       </div>
@@ -934,20 +996,20 @@ function renderMonthSheet() {
   `;
 
   if (!wasOpen) {
+    cancelDialogClose(monthDialog);
     monthDialog.showModal();
     const initialEl = monthDialog.querySelector('.month-choice-btn.active') || monthDialog.querySelector('button');
     initialEl?.focus({ preventScroll: true });
   } else {
+    cancelDialogClose(monthDialog);
     restoreFocusState(monthDialog, focusSaved);
   }
 }
 
 function closeMonthMenu() {
   state.monthMenuOpen = false;
-  if (monthDialog?.open) monthDialog.close();
-  if (monthDialog) monthDialog.innerHTML = '';
   renderShell();
-  restoreOpenerFocus();
+  closeDialogWithMotion(monthDialog, restoreOpenerFocus);
 }
 
 function renderWalletSheet() {
@@ -982,20 +1044,20 @@ function renderWalletSheet() {
   }
 
   if (!wasOpen) {
+    cancelDialogClose(walletSheetDialog);
     walletSheetDialog.showModal();
     const initialEl = walletSheetDialog.querySelector('[data-initial-focus]') || walletSheetDialog.querySelector('input, button');
     initialEl?.focus({ preventScroll: true });
   } else {
+    cancelDialogClose(walletSheetDialog);
     restoreFocusState(walletSheetDialog, focusSaved);
   }
 }
 
 function closeWalletSheet() {
   resetWalletSheetFlags();
-  if (walletSheetDialog?.open) walletSheetDialog.close();
-  if (walletSheetDialog) walletSheetDialog.innerHTML = '';
   renderShell();
-  restoreOpenerFocus();
+  closeDialogWithMotion(walletSheetDialog, restoreOpenerFocus);
 }
 
 function resolveReviewContext(rec, overrideDraft = null) {
@@ -1178,10 +1240,12 @@ function renderDataSheet() {
   dataSheetDialog.innerHTML = html;
 
   if (!wasOpen) {
+    cancelDialogClose(dataSheetDialog);
     dataSheetDialog.showModal();
     const initialEl = dataSheetDialog.querySelector('[data-initial-focus]') || dataSheetDialog.querySelector('input, button');
     initialEl?.focus({ preventScroll: true });
   } else {
+    cancelDialogClose(dataSheetDialog);
     restoreFocusState(dataSheetDialog, focusSaved);
   }
 }
@@ -1190,14 +1254,13 @@ function closeDataSheet() {
   state.dataSheetMode = null;
   state.resetConfirmText = '';
   state.dataActionError = '';
-  if (dataSheetDialog?.open) dataSheetDialog.close();
-  if (dataSheetDialog) dataSheetDialog.innerHTML = '';
-  restoreOpenerFocus();
+  closeDialogWithMotion(dataSheetDialog, restoreOpenerFocus);
 }
 
 function openQuickAdd(openerEl = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(quickAddDialog);
   if (openerEl) lastDialogOpener = openerEl;
   else if (document.activeElement && document.activeElement !== document.body) {
     lastDialogOpener = document.activeElement;
@@ -1210,14 +1273,13 @@ function openQuickAdd(openerEl = null) {
 
 function closeQuickAdd() {
   state.quickAdd.open = false;
-  if (quickAddDialog?.open) quickAddDialog.close();
-  if (quickAddDialog) quickAddDialog.innerHTML = '';
-  restoreOpenerFocus();
+  closeDialogWithMotion(quickAddDialog, restoreOpenerFocus);
 }
 
 function openPasteModal(openerEl = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(pasteDialog);
   if (openerEl) lastDialogOpener = openerEl;
   syncVisualViewport();
   state.pasteError = '';
@@ -1228,14 +1290,13 @@ function openPasteModal(openerEl = null) {
 function closePasteModal() {
   state.showPasteModal = false;
   state.pasteError = '';
-  if (pasteDialog?.open) pasteDialog.close();
-  if (pasteDialog) pasteDialog.innerHTML = '';
-  restoreOpenerFocus();
+  closeDialogWithMotion(pasteDialog, restoreOpenerFocus);
 }
 
 function openTxDetail(txId, openerEl = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(txDetailDialog);
   if (openerEl) lastDialogOpener = openerEl;
   syncVisualViewport();
   state.selectedTxId = txId;
@@ -1244,9 +1305,7 @@ function openTxDetail(txId, openerEl = null) {
 
 function closeTxDetail() {
   state.selectedTxId = null;
-  if (txDetailDialog?.open) txDetailDialog.close();
-  if (txDetailDialog) txDetailDialog.innerHTML = '';
-  restoreOpenerFocus();
+  closeDialogWithMotion(txDetailDialog, restoreOpenerFocus);
 }
 
 function renderAll() {
@@ -1678,12 +1737,21 @@ document.addEventListener('click', async (e) => {
     renderShell();
   } else if (action === 'ignore-record') {
     const id = actionEl.getAttribute('data-record-id');
+    const card = actionEl.closest('article[data-record-id]');
     delete state.reviewDrafts[id];
     if (state.reviewPicker?.recordId === id) closeWalletSheet();
+    if (card && !prefersReducedMotion()) {
+      card.classList.add('is-dismissing');
+      await new Promise((r) => setTimeout(r, 140));
+    }
     await ledgerStore.ignoreNotificationRecord(id);
   } else if (action === 'approve-record') {
     const id = actionEl.getAttribute('data-record-id');
     const card = actionEl.closest('article[data-record-id]');
+    if (card && !prefersReducedMotion()) {
+      card.classList.add('is-dismissing');
+      await new Promise((r) => setTimeout(r, 140));
+    }
     await approveReviewRecord(id, card);
   } else if (action === 'approve-all-pending') {
     state.reviewDrafts = {};

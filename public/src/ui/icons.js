@@ -75,3 +75,13 @@ export function icon(name, size = 18, cls = '') {
   const path = PATHS[name] || PATHS.tag;
   return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 }
+
+export function brandMark(size = 24, cls = '') {
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="#111113" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
+    <rect x="5.5" y="5.75" width="13" height="12.5" rx="2.6" fill="#1C1C1E" stroke="#F4F4F5" stroke-width="1.5"/>
+    <path d="M8.7 6V18" stroke="#F4F4F5" stroke-width="1.25" stroke-opacity="0.88"/>
+    <path d="M11 10H16M14.4 8.4L16 10L14.4 11.6" stroke="#4ADE80" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M16 14H11M12.6 12.4L11 14L12.6 15.6" stroke="#60A5FA" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`;
+}

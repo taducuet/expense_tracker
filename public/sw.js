@@ -1,10 +1,12 @@
 const CACHE_PREFIX = 'iet-pwa-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v18`;
+const CACHE_NAME = `${CACHE_PREFIX}v19`;
 const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
 const APP_ASSETS = new Set([
   '/styles/tokens.css',
   '/styles/app.css',
   '/manifest.webmanifest',
+  '/icons/icon-192.svg',
+  '/icons/icon-512.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable-512.png',

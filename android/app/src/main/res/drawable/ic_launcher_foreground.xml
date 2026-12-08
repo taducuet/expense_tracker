@@ -5,24 +5,34 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:scaleX="0.2109375"
-        android:scaleY="0.2109375"
-        android:translateX="-1.05"
-        android:translateY="-0.63">
+        android:scaleX="0.18"
+        android:scaleY="0.18"
+        android:translateX="7.92"
+        android:translateY="7.92">
+        <!-- Ledger Book Frame (centered inside 66dp adaptive safe zone) -->
         <path
-            android:pathData="M138,192C138,168.804 156.804,150 180,150H342C365.196,150 384,168.804 384,192V326C384,349.196 365.196,368 342,368H180C156.804,368 138,349.196 138,326V192Z"
-            android:strokeWidth="20"
-            android:strokeColor="#F8FAFC" />
+            android:fillColor="#1C1C1E"
+            android:pathData="M170,128 H342 A48,48 0 0 1 390,176 V336 A48,48 0 0 1 342,384 H170 A48,48 0 0 1 122,336 V176 A48,48 0 0 1 170,128 Z"
+            android:strokeWidth="22"
+            android:strokeColor="#F4F4F5" />
         <path
-            android:fillColor="#10B981"
-            android:pathData="M304,259C304,241.327 318.327,227 336,227H384V291H336C318.327,291 304,276.673 304,259Z" />
+            android:pathData="M186,132 V380"
+            android:strokeAlpha="0.88"
+            android:strokeWidth="17"
+            android:strokeColor="#F4F4F5" />
+        <!-- Thu (Income - Emerald) -->
         <path
-            android:fillColor="#080B11"
-            android:pathData="M336,249A10,10 0 1,0 336,269A10,10 0 1,0 336,249Z" />
+            android:pathData="M234,214 H336 M308,186 L336,214 L308,242"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="23"
+            android:strokeColor="#4ADE80" />
+        <!-- Chi (Expense - Sapphire Blue) -->
         <path
-            android:pathData="M192,218H262M192,278H236"
-            android:strokeWidth="20"
-            android:strokeColor="#38BDF8"
-            android:strokeLineCap="round" />
+            android:pathData="M336,298 H234 M262,270 L234,298 L262,326"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="23"
+            android:strokeColor="#60A5FA" />
     </group>
 </vector>
