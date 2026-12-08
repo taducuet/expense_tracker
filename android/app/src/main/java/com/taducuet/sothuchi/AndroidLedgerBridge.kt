@@ -176,4 +176,14 @@ class AndroidLedgerBridge(activity: MainActivity) {
             act.notifyWebViewNewNotifications()
         }
     }
+
+    @JavascriptInterface
+    fun scheduleDailyReminder(enabled: Boolean, timeHHmm: String): Boolean {
+        return DailyReminderScheduler.syncAndReschedule(appContext, enabled, timeHHmm)
+    }
+
+    @JavascriptInterface
+    fun syncDailySummary(summaryJson: String) {
+        DailyReminderStore(appContext).saveSummaryJson(summaryJson)
+    }
 }

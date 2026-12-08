@@ -307,3 +307,61 @@ export function computeMonthOverMonth(transactions = [], categories = [], curren
     categoryDeltas,
   };
 }
+
+function toLocalDateKey(isoString) {
+  if (!isoString) return '';
+  const d = new Date(isoString);
+  if (!Number.isNaN(d.getTime())) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  return toDateKey(isoString);
+}
+
+/**
+ * Build lightweight daily summary + all active wallet balances snapshot
+ * synced to native Android SharedPreferences for the daily reminder alarm.
+ */
+export function buildDailyReminderSnapshot(snapshot, options = {}) {
+  const nowDate = options.nowDate instanceof Date ? options.nowDate : new Date();
+  const dateYYYYMMDD = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+  const transactions = Array.isArray(snapshot?.transactions) ? snapshot.transactions : [];
+  const walletsRaw = Array.isArray(snapshot?.wallets) ? snapshot.wallets : [];
+  const notificationRecords = Array.isArray(snapshot?.notificationRecords) ? snapshot.notificationRecords : [];
+
+  let totalExpense = 0;
+  let totalIncome = 0;
+  let txCount = 0;
+
+  for (const tx of transactions) {
+    if (toLocalDateKey(tx.occurredAt) !== dateYYYYMMDD) continue;
+    txCount += 1;
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (tx.type === 'expense') {
+      totalExpense += amt;
+    } else if (tx.type === 'income') {
+      totalIncome += amt;
+    }
+  }
+
+  const walletSummaries = computeWalletSummaries(walletsRaw, transactions, notificationRecords);
+  const wallets = walletSummaries.map((w) => ({
+    name: String(w.name || ''),
+    balance: Math.round(Number(w.approvedBalance) || 0),
+  }));
+  const totalBalance = wallets.reduce((sum, w) => sum + w.balance, 0);
+  const pendingCount =
+    typeof options.pendingCount === 'number'
+      ? Math.max(0, Math.round(options.pendingCount))
+      : notificationRecords.filter((r) => r.status === 'pending').length;
+
+  return {
+    dateYYYYMMDD,
+    totalExpense,
+    totalIncome,
+    txCount,
+    pendingCount,
+    totalBalance,
+    wallets,
+    hideBalance: Boolean(snapshot?.settings?.hideBalances),
+  };
+}

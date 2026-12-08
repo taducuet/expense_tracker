@@ -10,6 +10,7 @@ import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/
 import { parseSmartText } from '../src/lib/parsers/smart-text.js';
 import { classifyTransactionInstant, buildLearnedRule } from '../src/lib/classifier/auto-classify.js';
 import {
+  buildDailyReminderSnapshot,
   buildMonthlyCalendarGrid,
   computeWalletSummaries,
   computeCashflowSummary,
@@ -1039,6 +1040,48 @@ await test('Supabase outbox snake_case mapper, user_id omission/inclusion, and 4
 
   store.db?.close();
   indexedDB.deleteDatabase(dbName);
+});
+
+await test('buildDailyReminderSnapshot aggregates local-day spend/income, active wallets & privacy', async () => {
+  const nowDate = new Date(2026, 11, 8, 21, 30, 0); // Dec 8, 2026 21:30 local
+  const todayMorningLocal = new Date(2026, 11, 8, 8, 15, 0).toISOString();
+  const todayEveningLocal = new Date(2026, 11, 8, 19, 45, 0).toISOString();
+  const yesterdayLocal = new Date(2026, 11, 7, 23, 0, 0).toISOString();
+
+  const snapshot = {
+    settings: { hideBalances: true },
+    wallets: [
+      { id: 'w1', name: 'BIDV', openingBalance: 14_000_000, sortOrder: 1, isArchived: false },
+      { id: 'w2', name: 'Tiền mặt', openingBalance: 500_000, sortOrder: 2, isArchived: false },
+      { id: 'w3', name: 'Old', openingBalance: 9_999_999, sortOrder: 3, isArchived: true },
+    ],
+    transactions: [
+      { id: 't1', type: 'expense', amount: 125_000, walletId: 'w1', occurredAt: todayMorningLocal },
+      { id: 't2', type: 'income', amount: 200_000, walletId: 'w1', occurredAt: todayEveningLocal },
+      { id: 't3', type: 'transfer', amount: 100_000, walletId: 'w1', toWalletId: 'w2', occurredAt: todayEveningLocal },
+      { id: 't4', type: 'expense', amount: 500_000, walletId: 'w1', occurredAt: yesterdayLocal },
+    ],
+    notificationRecords: [
+      { id: 'n1', status: 'pending', dedupKey: 'k1' },
+      { id: 'n2', status: 'ignored', dedupKey: 'k2' },
+    ],
+  };
+
+  const out = buildDailyReminderSnapshot(snapshot, { nowDate, pendingCount: 2 });
+  assertEqual(out.dateYYYYMMDD, '2026-12-08');
+  assertEqual(out.totalExpense, 125_000);
+  assertEqual(out.totalIncome, 200_000);
+  assertEqual(out.txCount, 3);
+  assertEqual(out.pendingCount, 2);
+  assertEqual(out.hideBalance, true);
+  // BIDV: 14,000,000 - 125,000 + 200,000 - 100,000 - 500,000 = 13,475,000
+  // Tiền mặt: 500,000 + 100,000 = 600,000; Total active = 14,075,000 (archived excluded)
+  assertEqual(out.wallets.length, 2);
+  assertEqual(out.wallets[0].name, 'BIDV');
+  assertEqual(out.wallets[0].balance, 13_475_000);
+  assertEqual(out.wallets[1].name, 'Tiền mặt');
+  assertEqual(out.wallets[1].balance, 600_000);
+  assertEqual(out.totalBalance, 14_075_000);
 });
 
 const passed = results.filter((r) => r.ok).length;

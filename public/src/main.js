@@ -12,10 +12,11 @@ import {
   openBatteryOptimizationSettings,
   openNotificationAccessSettings,
   requestPostNotificationsPermission,
+  scheduleNativeDailyReminder,
+  syncNativeDailySummary,
   syncSystemBarTheme,
-  triggerNativeTestAlert,
 } from './lib/native/android-bridge.js';
-import { toDateKey } from './lib/ledger/balances.js';
+import { buildDailyReminderSnapshot, toDateKey } from './lib/ledger/balances.js';
 import {
   deduplicateNotificationBatch,
   deduplicatePendingRecords,
@@ -31,7 +32,7 @@ import { brandMark, icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewCatChipInner, renderReviewPickerSheet, renderReviewView } from './ui/review-view.js';
-import { renderDataActionSheet, renderSettingsView } from './ui/settings-view.js';
+import { renderDataActionSheet, renderSettingsView, renderTimePickerSheet } from './ui/settings-view.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 import { learnCategorization, normalizeVietnamese, smartCategorize } from './utils/smartCategorizer.js';
 
@@ -127,6 +128,11 @@ const state = {
   resetConfirmText: '',
   dataActionBusy: false,
   dataActionError: '',
+  timePicker: {
+    open: false,
+    hour: 21,
+    minute: 0,
+  },
   toast: null,
   toastTimer: null,
   snapshot: null,
@@ -271,8 +277,10 @@ let txDetailDialog = null;
 let monthDialog = null;
 let walletSheetDialog = null;
 let dataSheetDialog = null;
+let timePickerDialog = null;
 let toastRoot = null;
 let lastDialogOpener = null;
+let lastSyncedReminderScheduleKey = null;
 
 function buildHref(route, overrides = {}) {
   const path = ROUTE_PATHS[route] || '/';
@@ -351,10 +359,25 @@ function ensureMount() {
   dataSheetDialog.className = 'sheet-dialog';
   dataSheetDialog.setAttribute('aria-labelledby', 'data-sheet-title');
 
+  timePickerDialog = document.createElement('dialog');
+  timePickerDialog.id = 'time-picker-dialog';
+  timePickerDialog.className = 'sheet-dialog';
+  timePickerDialog.setAttribute('aria-labelledby', 'time-picker-title');
+
   toastRoot = document.createElement('div');
   toastRoot.id = 'toast-root';
 
-  app.append(shellRoot, quickAddDialog, pasteDialog, txDetailDialog, monthDialog, walletSheetDialog, dataSheetDialog, toastRoot);
+  app.append(
+    shellRoot,
+    quickAddDialog,
+    pasteDialog,
+    txDetailDialog,
+    monthDialog,
+    walletSheetDialog,
+    dataSheetDialog,
+    timePickerDialog,
+    toastRoot
+  );
 
   quickAddDialog.addEventListener('close', () => {
     if (state.quickAdd.open) {
@@ -428,6 +451,17 @@ function ensureMount() {
   });
   dataSheetDialog.addEventListener('click', (e) => {
     if (e.target === dataSheetDialog && !state.dataActionBusy) closeDataSheet();
+  });
+
+  timePickerDialog.addEventListener('close', () => {
+    if (state.timePicker.open) {
+      state.timePicker.open = false;
+      timePickerDialog.innerHTML = '';
+      restoreOpenerFocus();
+    }
+  });
+  timePickerDialog.addEventListener('click', (e) => {
+    if (e.target === timePickerDialog) closeTimePicker();
   });
 }
 
@@ -621,6 +655,7 @@ function navigate(route, push = true) {
   state.reviewPicker = null;
   state.dataSheetMode = null;
   state.dataActionError = '';
+  state.timePicker.open = false;
   if (route !== 'analytics') {
     resetAnalyticsUiState();
   }
@@ -1282,6 +1317,111 @@ function closeDataSheet() {
   closeDialogWithMotion(dataSheetDialog, restoreOpenerFocus);
 }
 
+const TP_ITEM_H = 44;
+let tpIgnoreScrollUntil = 0;
+
+function syncTimePickerSelectionInDom() {
+  if (!timePickerDialog) return;
+  const hour = Math.max(0, Math.min(23, Number(state.timePicker.hour) || 0));
+  const minute = Math.max(0, Math.min(59, Number(state.timePicker.minute) || 0));
+  const currentHHmm = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+
+  timePickerDialog.querySelectorAll('.tp-wheel-item[data-wheel="hour"]').forEach((el) => {
+    const selected = Number(el.getAttribute('data-val')) === hour;
+    el.classList.toggle('is-selected', selected);
+    el.setAttribute('aria-selected', selected ? 'true' : 'false');
+  });
+
+  timePickerDialog.querySelectorAll('.tp-wheel-item[data-wheel="minute"]').forEach((el) => {
+    const selected = Number(el.getAttribute('data-val')) === minute;
+    el.classList.toggle('is-selected', selected);
+    el.setAttribute('aria-selected', selected ? 'true' : 'false');
+  });
+
+  timePickerDialog.querySelectorAll('.tp-preset-chip').forEach((chip) => {
+    chip.classList.toggle('active', chip.getAttribute('data-time') === currentHHmm);
+  });
+}
+
+function attachTimePickerWheelListeners() {
+  if (!timePickerDialog) return;
+  ['hour', 'minute'].forEach((wheel) => {
+    const col = timePickerDialog.querySelector(`.tp-wheel-col[data-wheel="${wheel}"]`);
+    if (!col) return;
+    const maxVal = wheel === 'hour' ? 23 : 59;
+    col.addEventListener(
+      'scroll',
+      () => {
+        if (Date.now() < tpIgnoreScrollUntil) return;
+        const idx = Math.max(0, Math.min(maxVal, Math.round(col.scrollTop / TP_ITEM_H)));
+        if (state.timePicker[wheel] !== idx) {
+          state.timePicker[wheel] = idx;
+          syncTimePickerSelectionInDom();
+        }
+      },
+      { passive: true }
+    );
+  });
+}
+
+function renderTimePickerDialog() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.timePicker.open) {
+    if (timePickerDialog.open) timePickerDialog.close();
+    timePickerDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderTimePickerSheet(effectiveState());
+  if (!html) {
+    state.timePicker.open = false;
+    if (timePickerDialog.open) timePickerDialog.close();
+    timePickerDialog.innerHTML = '';
+    return;
+  }
+
+  const wasOpen = timePickerDialog.open;
+  timePickerDialog.innerHTML = html;
+  attachTimePickerWheelListeners();
+
+  if (!wasOpen) {
+    cancelDialogClose(timePickerDialog);
+    timePickerDialog.showModal();
+    const hourCol = timePickerDialog.querySelector('.tp-wheel-col[data-wheel="hour"]');
+    const minCol = timePickerDialog.querySelector('.tp-wheel-col[data-wheel="minute"]');
+    tpIgnoreScrollUntil = Date.now() + 80;
+    if (hourCol) hourCol.scrollTop = state.timePicker.hour * TP_ITEM_H;
+    if (minCol) minCol.scrollTop = state.timePicker.minute * TP_ITEM_H;
+    syncTimePickerSelectionInDom();
+    const saveBtn = timePickerDialog.querySelector('[data-action="save-time-picker"]');
+    saveBtn?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(timePickerDialog);
+    syncTimePickerSelectionInDom();
+  }
+}
+
+function openTimePicker(openerEl = null) {
+  state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(timePickerDialog);
+  if (openerEl) lastDialogOpener = openerEl;
+  const raw = String(state.snapshot?.settings?.dailyReminderTime || '21:00');
+  const m = raw.match(/^(\d{1,2}):(\d{2})$/);
+  const h = m ? Math.max(0, Math.min(23, Number(m[1]))) : 21;
+  const min = m ? Math.max(0, Math.min(59, Number(m[2]))) : 0;
+  state.timePicker.hour = h;
+  state.timePicker.minute = min;
+  state.timePicker.open = true;
+  renderTimePickerDialog();
+}
+
+function closeTimePicker() {
+  state.timePicker.open = false;
+  closeDialogWithMotion(timePickerDialog, restoreOpenerFocus);
+}
+
 function openQuickAdd(openerEl = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
@@ -1341,12 +1481,14 @@ function renderAll() {
   renderMonthSheet();
   renderWalletSheet();
   renderDataSheet();
+  renderTimePickerDialog();
   renderToast();
 }
 
 async function refreshSnapshot() {
   state.snapshot = await ledgerStore.getSnapshot();
   syncQuickAddWallets();
+  syncAndroidReminderState(state.snapshot);
   renderAll();
 }
 
@@ -1504,25 +1646,45 @@ async function notifyBalanceFluctuations(records) {
   }
 }
 
+function syncAndroidReminderState(snapshot, forceReschedule = false) {
+  if (!isAndroidApp() || !snapshot) return;
+  const pendingCount = deduplicatePendingRecords(snapshot.notificationRecords).length;
+  const summary = buildDailyReminderSnapshot(snapshot, { pendingCount });
+  syncNativeDailySummary(summary);
+
+  const enabled = Boolean(snapshot.settings?.dailyReminderEnabled);
+  const time = String(snapshot.settings?.dailyReminderTime || '21:00');
+  const scheduleKey = `${enabled}|${time}`;
+  if (forceReschedule || scheduleKey !== lastSyncedReminderScheduleKey) {
+    lastSyncedReminderScheduleKey = scheduleKey;
+    scheduleNativeDailyReminder(enabled, time);
+  }
+}
+
 async function triggerReminderNotification(isTest = false) {
   const snap = await ledgerStore.getSnapshot();
   const lang = snap.settings.language || 'vi';
   const pendingCount = deduplicatePendingRecords(snap.notificationRecords).length;
+  const summary = buildDailyReminderSnapshot(snap, { pendingCount });
+  const mask = (v) => (summary.hideBalance ? '•••••• ₫' : formatVnd(v, lang));
+  const now = new Date();
+  const ddMM = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-  const title = lang === 'vi' ? 'Sổ Thu Chi — Kiểm tra cuối ngày' : 'LedgerVND — Daily Check-in';
+  const title = lang === 'vi' ? `Tổng kết hôm nay (${ddMM})` : `Daily Summary (${ddMM})`;
   const body =
     lang === 'vi'
-      ? pendingCount > 0
-        ? `Bạn có ${pendingCount} biến động ngân hàng/ví chờ duyệt + đừng quên ghi chi tiêu tiền mặt hôm nay.`
-        : 'Chạm để ghi nhanh các khoản chi tiêu tiền mặt hôm nay!'
-      : pendingCount > 0
-        ? `You have ${pendingCount} bank/wallet record(s) awaiting approval + log today's cash expenses.`
-        : 'Tap to log any cash expenses from today!';
+      ? summary.txCount > 0
+        ? `Chi: -${mask(summary.totalExpense)} • Thu: +${mask(summary.totalIncome)} | Tổng: ${mask(summary.totalBalance)}`
+        : `Chưa có GD hôm nay | Tổng: ${mask(summary.totalBalance)}`
+      : summary.txCount > 0
+        ? `Spent: -${mask(summary.totalExpense)} • In: +${mask(summary.totalIncome)} | Total: ${mask(summary.totalBalance)}`
+        : `No transactions today | Total: ${mask(summary.totalBalance)}`;
 
   if ('Notification' in window && Notification.permission === 'granted') {
     const reg = await navigator.serviceWorker?.getRegistration();
+    const targetUrl = pendingCount > 0 ? '/review' : '/';
     if (reg?.showNotification) {
-      await reg.showNotification(title, { body, icon: '/icons/icon-192.png', data: { url: '/review' } });
+      await reg.showNotification(title, { body, icon: '/icons/icon-192.png', data: { url: targetUrl } });
     } else {
       new Notification(title, { body });
     }
@@ -1533,6 +1695,7 @@ async function triggerReminderNotification(isTest = false) {
 }
 
 function startDailyReminderLoop() {
+  if (isAndroidApp()) return;
   setInterval(async () => {
     if (!state.snapshot?.settings?.dailyReminderEnabled) return;
     const target = state.snapshot.settings.dailyReminderTime || '21:00';
@@ -1642,6 +1805,7 @@ document.addEventListener('click', async (e) => {
     if (state.quickAdd.open) closeQuickAdd();
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
+    if (state.timePicker.open) closeTimePicker();
     if (state.monthMenuOpen) closeMonthMenu();
     if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
@@ -2115,10 +2279,44 @@ document.addEventListener('click', async (e) => {
     openAppDetailsSettings();
   } else if (action === 'android-request-post-notif') {
     requestPostNotificationsPermission();
-  } else if (action === 'android-open-battery-opt') {
+  } else if (action === 'open-battery-opt' || action === 'android-open-battery-opt') {
     openBatteryOptimizationSettings();
-  } else if (action === 'android-test-native-alert') {
-    triggerNativeTestAlert();
+  } else if (action === 'open-time-picker') {
+    openTimePicker(actionEl);
+  } else if (action === 'tp-pick-wheel') {
+    const wheel = actionEl.getAttribute('data-wheel');
+    const val = Number(actionEl.getAttribute('data-val'));
+    if ((wheel === 'hour' && val >= 0 && val <= 23) || (wheel === 'minute' && val >= 0 && val <= 59)) {
+      state.timePicker[wheel] = val;
+      tpIgnoreScrollUntil = Date.now() + 300;
+      syncTimePickerSelectionInDom();
+      const col = timePickerDialog?.querySelector(`.tp-wheel-col[data-wheel="${wheel}"]`);
+      col?.scrollTo({ top: val * TP_ITEM_H, behavior: 'smooth' });
+    }
+  } else if (action === 'tp-preset') {
+    const preset = String(actionEl.getAttribute('data-time') || '21:00');
+    const m = preset.match(/^(\d{2}):(\d{2})$/);
+    if (m) {
+      const h = Math.max(0, Math.min(23, Number(m[1])));
+      const min = Math.max(0, Math.min(59, Number(m[2])));
+      state.timePicker.hour = h;
+      state.timePicker.minute = min;
+      tpIgnoreScrollUntil = Date.now() + 320;
+      syncTimePickerSelectionInDom();
+      const hourCol = timePickerDialog?.querySelector('.tp-wheel-col[data-wheel="hour"]');
+      const minCol = timePickerDialog?.querySelector('.tp-wheel-col[data-wheel="minute"]');
+      hourCol?.scrollTo({ top: h * TP_ITEM_H, behavior: 'smooth' });
+      minCol?.scrollTo({ top: min * TP_ITEM_H, behavior: 'smooth' });
+    }
+  } else if (action === 'save-time-picker') {
+    const h = Math.max(0, Math.min(23, Number(state.timePicker.hour) || 0));
+    const min = Math.max(0, Math.min(59, Number(state.timePicker.minute) || 0));
+    const hhmm = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+    const nextSettings = await ledgerStore.updateSettings({ dailyReminderTime: hhmm });
+    if (state.snapshot) state.snapshot.settings = nextSettings;
+    syncAndroidReminderState(state.snapshot, true);
+    closeTimePicker();
+    showToast(t(lang, 'reminderSetToast', { time: hhmm }));
   } else if (action === 'enable-push') {
     if ('Notification' in window) {
       const perm = await Notification.requestPermission();
@@ -2387,11 +2585,13 @@ document.addEventListener('change', async (e) => {
   } else if (action === 'auto-save-reminder') {
     const form = e.target.closest('form[data-form="save-reminder"]');
     const enabledInput = form?.querySelector('input[name="dailyReminderEnabled"]');
-    const timeInput = form?.querySelector('input[name="dailyReminderTime"]');
-    await ledgerStore.updateSettings({
+    const currentTime = state.snapshot?.settings?.dailyReminderTime || '21:00';
+    const nextSettings = await ledgerStore.updateSettings({
       dailyReminderEnabled: Boolean(enabledInput?.checked),
-      dailyReminderTime: String(timeInput?.value || '21:00'),
+      dailyReminderTime: currentTime,
     });
+    if (state.snapshot) state.snapshot.settings = nextSettings;
+    syncAndroidReminderState(state.snapshot, true);
     showToast(t(lang, 'settingsSavedToast'));
   } else if (action === 'change-tx-cat') {
     const txId = e.target.getAttribute('data-tx-id');
@@ -2608,10 +2808,13 @@ document.addEventListener('submit', async (e) => {
     closeWalletSheet();
     showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'save-reminder') {
-    await ledgerStore.updateSettings({
+    const fallbackTime = state.snapshot?.settings?.dailyReminderTime || '21:00';
+    const nextSettings = await ledgerStore.updateSettings({
       dailyReminderEnabled: fd.get('dailyReminderEnabled') === 'on',
-      dailyReminderTime: String(fd.get('dailyReminderTime') || '21:00'),
+      dailyReminderTime: String(fd.get('dailyReminderTime') || fallbackTime),
     });
+    if (state.snapshot) state.snapshot.settings = nextSettings;
+    syncAndroidReminderState(state.snapshot, true);
     showToast(t(lang, 'settingsSavedToast'));
   } else if (formType === 'save-cloud') {
     await ledgerStore.updateSettings({
@@ -2772,6 +2975,10 @@ window.__handleAndroidBack = () => {
   }
   if (state.dataSheetMode) {
     if (!state.dataActionBusy) closeDataSheet();
+    return true;
+  }
+  if (state.timePicker.open) {
+    closeTimePicker();
     return true;
   }
   if (state.monthMenuOpen) {

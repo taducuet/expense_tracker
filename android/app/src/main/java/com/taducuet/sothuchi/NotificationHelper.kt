@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 
 object NotificationHelper {
     const val CHANNEL_ID = "balance_fluctuations"
+    const val DAILY_REMINDER_CHANNEL_ID = "daily_reminder"
+    const val DAILY_REMINDER_NOTIF_ID = 42001
     const val ACTION_NEW_BANK_NOTIFICATION = "com.taducuet.sothuchi.NEW_BANK_NOTIFICATION"
     const val EXTRA_ROUTE = "route"
 
@@ -28,6 +30,24 @@ object NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Thông báo ngay khi nhận biến động số dư từ ngân hàng / ví"
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    fun ensureDailyReminderChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existing = manager.getNotificationChannel(DAILY_REMINDER_CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    DAILY_REMINDER_CHANNEL_ID,
+                    "Nhắc nhở hằng ngày",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Tổng kết thu chi cuối ngày và số dư các ví"
+                    enableVibration(true)
                 }
                 manager.createNotificationChannel(channel)
             }
@@ -77,6 +97,50 @@ object NotificationHelper {
 
         try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+            // Ignored if permission was revoked concurrently
+        }
+    }
+
+    fun showDailyReminder(
+        context: Context,
+        formatted: FormattedReminderNotification,
+    ) {
+        if (!hasPostNotificationsPermission(context)) return
+        ensureDailyReminderChannel(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROUTE, formatted.targetRoute)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            DAILY_REMINDER_NOTIF_ID,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, DAILY_REMINDER_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
+            .setContentTitle(formatted.title)
+            .setContentText(formatted.contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(formatted.bigText))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(
+                if (formatted.hideBalance) {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                } else {
+                    NotificationCompat.VISIBILITY_PUBLIC
+                },
+            )
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(DAILY_REMINDER_NOTIF_ID, notification)
         } catch (_: SecurityException) {
             // Ignored if permission was revoked concurrently
         }

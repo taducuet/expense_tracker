@@ -138,6 +138,10 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
+        NotificationHelper.ensureChannel(applicationContext)
+        NotificationHelper.ensureDailyReminderChannel(applicationContext)
+        DailyReminderScheduler.rescheduleFromPrefs(applicationContext)
+
         captureIntentExtras(intent)
         webView.loadUrl("https://$ASSET_HOST/")
     }

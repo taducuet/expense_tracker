@@ -92,14 +92,24 @@ export function renderSettingsView(state) {
           </div>
           <span class="badge ${notifBadgeClass}" data-role="notif-status">${icon('bell', 13)} ${escapeHtml(notifBadgeText)}</span>
         </div>
-        <form data-form="save-reminder" style="display:flex;flex-direction:column;gap:10px;">
+        <form data-form="save-reminder" style="display:flex;flex-direction:column;gap:8px;">
           <label class="toggle-row">
             <span>${escapeHtml(t(lang, 'reminderEnable'))}</span>
             <input type="checkbox" role="switch" class="toggle-switch" name="dailyReminderEnabled" data-action="auto-save-reminder" ${settings.dailyReminderEnabled ? 'checked' : ''} />
           </label>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <label for="reminder-time-input" class="text-muted" style="font-size:0.875rem;flex:1;min-width:140px;">${escapeHtml(t(lang, 'reminderTimeLabel'))}</label>
-            <input id="reminder-time-input" class="input tabular" style="width:136px;flex-shrink:0;" type="time" name="dailyReminderTime" data-action="auto-save-reminder" value="${escapeHtml(settings.dailyReminderTime || '21:00')}" />
+          <div class="reminder-time-row">
+            <span class="reminder-time-label">${escapeHtml(t(lang, 'reminderTimeLabel'))}</span>
+            <button
+              type="button"
+              id="reminder-time-trigger"
+              class="reminder-time-pill tabular"
+              data-action="open-time-picker"
+              aria-haspopup="dialog"
+              aria-label="${escapeHtml(t(lang, 'reminderTimeLabel'))}: ${escapeHtml(/^\d{2}:\d{2}$/.test(String(settings.dailyReminderTime || '')) ? settings.dailyReminderTime : '21:00')}"
+            >
+              <span>${escapeHtml(/^\d{2}:\d{2}$/.test(String(settings.dailyReminderTime || '')) ? settings.dailyReminderTime : '21:00')}</span>
+              ${icon('chevronDown', 14)}
+            </button>
           </div>
         </form>
         ${
@@ -125,11 +135,11 @@ export function renderSettingsView(state) {
       isAndroid
         ? `
       <section class="card" data-role="android-listener-card">
-        <div class="card-header" style="margin-bottom:6px;">
+        <div class="card-header" style="margin-bottom:6px;flex-wrap:nowrap;gap:8px;">
           <div class="card-header-main">
             <h2 class="card-title">${escapeHtml(t(lang, 'androidListenerSection'))}</h2>
           </div>
-          <span class="badge badge-income" data-role="android-native-badge">${escapeHtml(t(lang, 'androidNativeBadge'))}</span>
+          <span class="badge badge-income" style="white-space:nowrap;flex-shrink:0;" data-role="android-native-badge">${escapeHtml(t(lang, 'androidNativeBadge'))}</span>
         </div>
         <p class="text-muted" style="margin:0 0 10px;font-size:0.8125rem;">${escapeHtml(t(lang, 'androidListenerDesc'))}</p>
 
@@ -168,10 +178,6 @@ export function renderSettingsView(state) {
               ? `<button type="button" class="btn ${androidNotifGranted ? 'btn-tinted' : 'btn-ghost'} btn-sm" data-action="android-open-battery-opt">${escapeHtml(t(lang, 'androidBatteryBtn'))}</button>`
               : ''
           }
-          <button type="button" class="btn btn-ghost btn-sm" data-action="android-test-native-alert">
-            ${icon('inbox', 16)}
-            <span>${escapeHtml(t(lang, 'androidTestAlertBtn'))}</span>
-          </button>
         </div>
 
         ${
@@ -413,4 +419,67 @@ export function renderDataActionSheet(state) {
   }
 
   return '';
+}
+
+export function renderTimePickerSheet(state) {
+  const { snapshot, timePicker } = state;
+  if (!snapshot || !timePicker?.open) return '';
+
+  const lang = snapshot.settings?.language || 'vi';
+  const selHour = Math.max(0, Math.min(23, Number(timePicker.hour) || 0));
+  const selMinute = Math.max(0, Math.min(59, Number(timePicker.minute) || 0));
+  const currentHHmm = `${String(selHour).padStart(2, '0')}:${String(selMinute).padStart(2, '0')}`;
+  const presets = ['20:00', '21:00', '22:00', '22:30'];
+
+  const hoursHtml = Array.from({ length: 24 }, (_, h) => {
+    const active = h === selHour;
+    return `<button type="button" role="option" aria-selected="${active ? 'true' : 'false'}" class="tp-wheel-item tabular${active ? ' is-selected' : ''}" data-action="tp-pick-wheel" data-wheel="hour" data-val="${h}">${String(h).padStart(2, '0')}</button>`;
+  }).join('');
+
+  const minutesHtml = Array.from({ length: 60 }, (_, m) => {
+    const active = m === selMinute;
+    return `<button type="button" role="option" aria-selected="${active ? 'true' : 'false'}" class="tp-wheel-item tabular${active ? ' is-selected' : ''}" data-action="tp-pick-wheel" data-wheel="minute" data-val="${m}">${String(m).padStart(2, '0')}</button>`;
+  }).join('');
+
+  return `
+    <div class="sheet-body sheet-body--time-picker">
+      <div class="sheet-drag-handle" aria-hidden="true"></div>
+      <div class="card-header" style="margin-bottom:0;">
+        <div class="card-header-main">
+          <h2 id="time-picker-title" class="card-title">${escapeHtml(t(lang, 'timePickerTitle'))}</h2>
+        </div>
+        <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+      </div>
+
+      <div class="tp-col-headers" aria-hidden="true">
+        <span class="tp-col-label">${escapeHtml(t(lang, 'timePickerHour'))}</span>
+        <span class="tp-col-label">${escapeHtml(t(lang, 'timePickerMinute'))}</span>
+      </div>
+
+      <div class="tp-wheel-stage">
+        <div class="tp-selection-band" aria-hidden="true"></div>
+        <div class="tp-wheel-col" data-wheel="hour" role="listbox" aria-label="${escapeHtml(t(lang, 'timePickerHour'))}">
+          ${hoursHtml}
+        </div>
+        <span class="tp-colon" aria-hidden="true">:</span>
+        <div class="tp-wheel-col" data-wheel="minute" role="listbox" aria-label="${escapeHtml(t(lang, 'timePickerMinute'))}">
+          ${minutesHtml}
+        </div>
+      </div>
+
+      <div class="tp-presets" role="group" aria-label="${escapeHtml(t(lang, 'timePickerTitle'))}">
+        ${presets
+          .map(
+            (p) =>
+              `<button type="button" class="tp-preset-chip tabular${currentHHmm === p ? ' active' : ''}" data-action="tp-preset" data-time="${p}">${p}</button>`
+          )
+          .join('')}
+      </div>
+
+      <div class="tp-actions">
+        <button type="button" class="btn btn-secondary" data-action="close-modals">${escapeHtml(t(lang, 'cancel'))}</button>
+        <button type="button" class="btn btn-primary" data-action="save-time-picker">${escapeHtml(t(lang, 'save'))}</button>
+      </div>
+    </div>
+  `;
 }

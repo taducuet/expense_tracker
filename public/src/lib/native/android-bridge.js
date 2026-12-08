@@ -83,3 +83,24 @@ export function triggerNativeTestAlert() {
     return false;
   }
 }
+
+export function scheduleNativeDailyReminder(enabled, timeHHmm) {
+  const b = bridge();
+  if (!b || typeof b.scheduleDailyReminder !== 'function') return false;
+  try {
+    return Boolean(b.scheduleDailyReminder(Boolean(enabled), String(timeHHmm || '21:00')));
+  } catch (_) {
+    return false;
+  }
+}
+
+export function syncNativeDailySummary(summaryObj) {
+  const b = bridge();
+  if (!b || typeof b.syncDailySummary !== 'function') return false;
+  try {
+    b.syncDailySummary(JSON.stringify(summaryObj || {}));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
