@@ -3,7 +3,7 @@
  * (Daily Cashflow Bars, Vertical Category Donut, MoM Pace Curve with MTD cutoff).
  */
 
-import { formatVnd, formatVndPrivacy } from '../lib/format/vnd.js';
+import { formatVnd, formatVndPrivacyHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { escapeHtml } from './dom.js';
 import { renderCategoryIcon } from './entity-icons.js';
@@ -76,25 +76,25 @@ export function formatChartTooltipHtml({
 }) {
   const prefix = escapeHtml(t(lang, 'dayTooltipPrefix', { day }));
   if (chart === 'daily') {
-    const incStr = escapeHtml(formatVndPrivacy(income, lang, hideBalances));
-    const expStr = escapeHtml(formatVndPrivacy(expense, lang, hideBalances));
+    const incHtml = formatVndPrivacyHtml(income, lang, hideBalances);
+    const expHtml = formatVndPrivacyHtml(expense, lang, hideBalances);
     return `
       <strong>${prefix}:</strong>
-      <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'shortIncomeLabel'))} <strong class="text-income tabular">${incStr}</strong> / ${escapeHtml(t(lang, 'shortExpenseLabel'))} <strong class="text-expense tabular">${expStr}</strong></span>
+      <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'shortIncomeLabel'))} <strong class="text-income tabular">${incHtml}</strong> / ${escapeHtml(t(lang, 'shortExpenseLabel'))} <strong class="text-expense tabular">${expHtml}</strong></span>
     `;
   }
 
-  const prevStr = escapeHtml(formatVndPrivacy(prev, lang, hideBalances));
+  const prevHtml = formatVndPrivacyHtml(prev, lang, hideBalances);
   if (hasCurr) {
-    const currStr = escapeHtml(formatVndPrivacy(curr, lang, hideBalances));
+    const currHtml = formatVndPrivacyHtml(curr, lang, hideBalances);
     return `
       <strong>${prefix}:</strong>
-      <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'thisMonthLabel'))} <strong class="text-expense tabular">${currStr}</strong> / ${escapeHtml(t(lang, 'lastMonthLabel'))} <strong class="tabular">${prevStr}</strong></span>
+      <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'thisMonthLabel'))} <strong class="text-expense tabular">${currHtml}</strong> / ${escapeHtml(t(lang, 'lastMonthLabel'))} <strong class="tabular">${prevHtml}</strong></span>
     `;
   }
   return `
     <strong>${prefix}:</strong>
-    <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'lastMonthLabel'))} <strong class="tabular">${prevStr}</strong></span>
+    <span class="chart-tooltip-sep">${escapeHtml(t(lang, 'lastMonthLabel'))} <strong class="tabular">${prevHtml}</strong></span>
   `;
 }
 
@@ -207,12 +207,12 @@ export function renderDailyCashflowChart(byDayMap, lang = 'vi', options = {}) {
   `;
 }
 
-function formatDonutCenterValue(amount, lang, hideBalances) {
-  if (hideBalances) return '•••••• ₫';
+function formatDonutCenterValueHtml(amount, lang, hideBalances) {
+  if (hideBalances) return '••••••<span class="vnd-sym">₫</span>';
   if (amount >= 1_000_000) {
-    return formatVnd(amount, lang, { compact: true });
+    return formatVndPrivacyHtml(amount, lang, false, { compact: true });
   }
-  return formatVnd(amount, lang, { compact: false });
+  return formatVndPrivacyHtml(amount, lang, false, { compact: false });
 }
 
 export function renderCategoryDonutChart(
@@ -276,7 +276,7 @@ export function renderCategoryDonutChart(
         return `
           <button type="button" class="donut-center-overlay donut-center-btn" data-action="clear-donut-cat">
             <span class="donut-center-label" data-role="donut-center-label">${escapeHtml(selName)}</span>
-            <span class="donut-center-val tabular" data-role="donut-center-val">${escapeHtml(formatDonutCenterValue(selectedRow.amount, lang, hideBalances))}</span>
+            <span class="donut-center-val tabular" data-role="donut-center-val">${formatDonutCenterValueHtml(selectedRow.amount, lang, hideBalances)}</span>
             <span class="donut-center-pct tabular">${selPct}%</span>
           </button>
         `;
@@ -284,7 +284,7 @@ export function renderCategoryDonutChart(
     : `
       <div class="donut-center-overlay">
         <span class="donut-center-label" data-role="donut-center-label">${lang === 'vi' ? 'Tổng chi' : 'Total'}</span>
-        <span class="donut-center-val tabular" data-role="donut-center-val">${escapeHtml(formatDonutCenterValue(totalExpense, lang, hideBalances))}</span>
+        <span class="donut-center-val tabular" data-role="donut-center-val">${formatDonutCenterValueHtml(totalExpense, lang, hideBalances)}</span>
       </div>
     `;
 
@@ -318,7 +318,7 @@ export function renderCategoryDonutChart(
                     <span class="donut-cat-name">${escapeHtml(name)}</span>
                   </span>
                   <span class="donut-cat-vals tabular">
-                    <span class="donut-cat-amt">${escapeHtml(formatVndPrivacy(row.amount, lang, hideBalances))}</span>
+                    <span class="donut-cat-amt">${formatVndPrivacyHtml(row.amount, lang, hideBalances)}</span>
                     <span class="donut-cat-pct">${pct}%</span>
                   </span>
                 </div>

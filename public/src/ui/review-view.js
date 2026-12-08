@@ -1,4 +1,4 @@
-import { formatVnd } from '../lib/format/vnd.js';
+import { formatVndHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { toDateKey } from '../lib/ledger/balances.js';
 import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
@@ -52,12 +52,9 @@ export function renderReviewView(state) {
     reviewTab = 'pending',
     expandedRawIds = new Set(),
     reviewDrafts = {},
-    inlineCashText = '',
-    inlineCashError = '',
     androidStatus,
   } = state;
   const lang = snapshot.settings.language || 'vi';
-  const activeWallets = snapshot.wallets.filter((w) => !w.isArchived);
   const walletMap = new Map(snapshot.wallets.map((w) => [w.id, w]));
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
 
@@ -96,89 +93,33 @@ export function renderReviewView(state) {
         : ''
     }
 
-    <section class="card">
-      <div class="card-header" style="margin-bottom:6px;">
-        <div class="card-header-main">
-          <h1 class="card-title">${escapeHtml(t(lang, 'dailyReviewTitle'))}</h1>
-        </div>
-        <span class="badge badge-muted tabular">${icon('bell', 13)} ${escapeHtml(t(lang, 'reminderScheduledAt', { time: snapshot.settings.dailyReminderTime || '21:00' }))}</span>
-      </div>
-      <p class="text-muted" style="margin:0 0 10px;font-size:0.75rem;">${escapeHtml(t(lang, 'dailyReviewSubtitle'))}</p>
+    <div class="segmented" role="tablist" aria-label="${escapeHtml(t(lang, 'navReview'))}">
+      <button type="button" role="tab" aria-selected="${reviewTab === 'pending' ? 'true' : 'false'}" class="${reviewTab === 'pending' ? 'active' : ''}" data-action="set-review-tab" data-tab="pending">
+        <span class="tabular">${escapeHtml(t(lang, 'tabPending', { count: pendingAll.length }))}</span>
+      </button>
+      <button type="button" role="tab" aria-selected="${reviewTab === 'approved' ? 'true' : 'false'}" class="${reviewTab === 'approved' ? 'active' : ''}" data-action="set-review-tab" data-tab="approved">
+        <span class="tabular">${escapeHtml(t(lang, 'tabApproved', { count: approvedAll.length }))}</span>
+      </button>
+      <button type="button" role="tab" aria-selected="${reviewTab === 'ignored' ? 'true' : 'false'}" class="${reviewTab === 'ignored' ? 'active' : ''}" data-action="set-review-tab" data-tab="ignored">
+        <span class="tabular">${escapeHtml(t(lang, 'tabIgnored', { count: ignoredAll.length }))}</span>
+      </button>
+    </div>
 
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        ${
-          pendingAll.length > 0
-            ? `<button type="button" class="btn btn-income btn-sm" data-action="approve-all-pending">
-                ${icon('check', 15)}
-                <span class="tabular">${escapeHtml(t(lang, 'approveAll', { count: pendingAll.length }))}</span>
-              </button>`
-            : ''
-        }
-        <button type="button" class="btn ${pendingAll.length > 0 ? 'btn-ghost' : 'btn-tinted'} btn-sm" data-action="open-paste-modal">
-          ${icon('clipboard', 15)}
-          <span>${escapeHtml(t(lang, 'pasteBankMsg'))}</span>
-        </button>
-      </div>
-
-      <div class="segmented" style="margin-top:10px;" role="tablist" aria-label="${escapeHtml(t(lang, 'dailyReviewTitle'))}">
-        <button type="button" role="tab" aria-selected="${reviewTab === 'pending' ? 'true' : 'false'}" class="${reviewTab === 'pending' ? 'active' : ''}" data-action="set-review-tab" data-tab="pending">
-          <span class="tabular">${escapeHtml(t(lang, 'tabPending', { count: pendingAll.length }))}</span>
-        </button>
-        <button type="button" role="tab" aria-selected="${reviewTab === 'approved' ? 'true' : 'false'}" class="${reviewTab === 'approved' ? 'active' : ''}" data-action="set-review-tab" data-tab="approved">
-          <span class="tabular">${escapeHtml(t(lang, 'tabApproved', { count: approvedAll.length }))}</span>
-        </button>
-        <button type="button" role="tab" aria-selected="${reviewTab === 'ignored' ? 'true' : 'false'}" class="${reviewTab === 'ignored' ? 'active' : ''}" data-action="set-review-tab" data-tab="ignored">
-          <span class="tabular">${escapeHtml(t(lang, 'tabIgnored', { count: ignoredAll.length }))}</span>
-        </button>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-header" style="margin-bottom:4px;">
-        <div class="card-header-main">
-          <h2 class="card-title">${escapeHtml(t(lang, 'dailyCashPromptTitle'))}</h2>
-        </div>
-      </div>
-      <div class="text-muted" style="font-size:0.75rem;margin:0 0 8px;">${escapeHtml(t(lang, 'dailyCashPromptSub'))}</div>
-      ${
-        activeWallets.length === 0
-          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <span class="text-secondary" style="font-size:0.8125rem;">${escapeHtml(t(lang, 'needWalletForQuickAdd'))}</span>
-              <button type="button" class="btn btn-primary btn-sm" data-action="go-create-wallet">${icon('plus', 15)} ${escapeHtml(t(lang, 'createFirstWalletBtn'))}</button>
-            </div>`
-          : `<form data-form="inline-cash-add" style="display:flex;flex-direction:column;gap:8px;">
-              <label class="sr-only" for="inline-cash-input">${escapeHtml(t(lang, 'smartInputLabel'))}</label>
-              <input
-                id="inline-cash-input"
-                class="input"
-                name="smartText"
-                data-action="inline-cash-input"
-                value="${escapeHtml(inlineCashText)}"
-                placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
-              />
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="submit" class="btn btn-primary btn-sm">${icon('plus', 15)} ${escapeHtml(t(lang, 'saveTransaction'))}</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-action="open-quick-add">${escapeHtml(t(lang, 'tabCalculator'))}</button>
-              </div>
-              ${inlineCashError ? `<p class="field-error" role="alert">${escapeHtml(inlineCashError)}</p>` : ''}
-            </form>`
-      }
-    </section>
+    ${
+      reviewTab === 'pending' && pendingAll.length > 0
+        ? `<div class="review-toolbar-row">
+            <button type="button" class="btn btn-income btn-sm" data-action="approve-all-pending">
+              <span class="tabular">${escapeHtml(t(lang, 'approveAll', { count: pendingAll.length }))}</span>
+            </button>
+          </div>`
+        : ''
+    }
 
     ${
       activeList.length === 0
-        ? `
-      <div class="card" style="text-align:center;padding:24px 16px;">
-        <div style="display:inline-grid;place-items:center;width:44px;height:44px;border-radius:14px;background:var(--accent-income-soft);color:var(--ink-income);margin-bottom:8px;">
-          ${icon('check', 22)}
-        </div>
-        <div style="font-weight:700;font-size:0.9375rem;">${escapeHtml(t(lang, 'emptyPendingTitle'))}</div>
-        <div class="text-muted" style="font-size:0.75rem;max-width:460px;margin:4px auto 12px;">${escapeHtml(t(lang, 'emptyPendingSub'))}</div>
-        <button type="button" class="btn btn-tinted btn-sm" data-action="open-paste-modal">
-          ${icon('clipboard', 15)}
-          <span>${escapeHtml(t(lang, 'pasteBankMsg'))}</span>
-        </button>
-      </div>`
+        ? `<div class="calm-empty-state">
+            <p class="calm-empty-title">${escapeHtml(t(lang, 'emptyPendingTitle'))}</p>
+          </div>`
         : Array.from(byDate.entries())
             .map(([dateKey, items]) => {
               const isRollover = reviewTab === 'pending' && dateKey < todayKey;
@@ -284,11 +225,11 @@ export function renderReviewView(state) {
                               </div>
                               <div class="review-card-amount-col">
                                 <div class="review-amount-val tabular ${rec.direction === 'in' ? 'text-income' : 'text-expense'}">
-                                  ${rec.direction === 'in' ? '+' : '-'}${escapeHtml(formatVnd(rec.amount, lang))}
+                                  ${rec.direction === 'in' ? '+' : '-'}${formatVndHtml(rec.amount, lang)}
                                 </div>
                                 ${
                                   rec.balanceAfter !== null && rec.balanceAfter !== undefined
-                                    ? `<div class="review-balance-sub tabular">${escapeHtml(t(lang, 'reviewBalanceShort', { amount: formatVnd(rec.balanceAfter, lang) }))}</div>`
+                                    ? `<div class="review-balance-sub tabular">${escapeHtml(lang === 'vi' ? 'SD:' : 'Bal:')} ${formatVndHtml(rec.balanceAfter, lang)}</div>`
                                     : ''
                                 }
                               </div>
@@ -400,7 +341,6 @@ export function renderReviewView(state) {
                                         data-action="ignore-record"
                                         data-record-id="${escapeHtml(rec.id)}"
                                       >
-                                        ${icon('x', 13)}
                                         <span>${escapeHtml(t(lang, 'reviewIgnoreShort'))}</span>
                                       </button>
                                       <button
@@ -409,7 +349,6 @@ export function renderReviewView(state) {
                                         data-action="approve-record"
                                         data-record-id="${escapeHtml(rec.id)}"
                                       >
-                                        ${icon('check', 13)}
                                         <span>${escapeHtml(t(lang, 'reviewApproveShort'))}</span>
                                       </button>
                                     </div>

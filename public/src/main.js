@@ -668,8 +668,15 @@ function renderShell() {
     ...mobileNavItems,
     { id: 'settings', label: t(lang, 'navSettings'), iconName: 'gear' },
   ];
-  const activeRouteLabel = desktopNavItems.find((n) => n.id === state.route)?.label || '';
-  const showMonthPill = state.route === 'overview' || state.route === 'analytics' || state.route === 'wallets';
+  const topBarTitleMap = {
+    overview: t(lang, 'myAccountsTitle'),
+    review: t(lang, 'navReview'),
+    analytics: t(lang, 'navAnalytics'),
+    wallets: t(lang, 'navWallets'),
+    settings: t(lang, 'navSettings'),
+  };
+  const topBarTitle = topBarTitleMap[state.route] || t(lang, 'appName');
+  const showMonthPill = state.route === 'analytics' || state.route === 'wallets';
   const routeChanged = lastRenderedRoute !== null && lastRenderedRoute !== state.route;
   lastRenderedRoute = state.route;
 
@@ -685,7 +692,7 @@ function renderShell() {
   const focusSaved = captureFocusState(shellRoot);
 
   shellRoot.innerHTML = `
-    <div class="app-shell${state.route === 'overview' ? ' is-dashboard-hero' : ''}">
+    <div class="app-shell">
       <aside class="desktop-sidebar" aria-label="Sidebar Navigation">
         <div class="brand-lockup" style="padding:0 12px;">
           <div class="brand-mark">${brandMark(32)}</div>
@@ -718,9 +725,27 @@ function renderShell() {
       <div class="main-column">
         <header class="top-bar">
           <div class="top-bar-inner">
-            <div class="brand-wordmark">${brandMark(22, 'brand-wordmark-icon')}<span>${escapeHtml(t(lang, 'appName'))}</span></div>
-            <div class="top-bar-route">${escapeHtml(activeRouteLabel)}</div>
+            <h1 class="top-bar-title">${escapeHtml(topBarTitle)}</h1>
             <div class="top-actions">
+              ${
+                state.route === 'overview'
+                  ? `<button
+                      type="button"
+                      class="top-icon-btn${state.walletSearchOpen ? ' is-active' : ''}"
+                      data-action="toggle-wallet-search"
+                      aria-pressed="${state.walletSearchOpen ? 'true' : 'false'}"
+                      aria-label="${escapeHtml(t(lang, 'searchWalletsPlaceholder'))}"
+                    >${icon('search', 17)}</button>`
+                  : ''
+              }
+              ${
+                state.route === 'review'
+                  ? `<button type="button" class="top-action-pill" data-action="open-paste-modal">
+                      ${icon('clipboard', 14)}
+                      <span>${escapeHtml(lang === 'vi' ? 'Dán tin' : 'Paste')}</span>
+                    </button>`
+                  : ''
+              }
               ${
                 showMonthPill
                   ? `<div class="month-pill-wrap">
@@ -2308,7 +2333,10 @@ document.addEventListener('input', (e) => {
       const previewState = renderSmartQuickAddPreview(effectiveState());
       const previewEl = quickAddDialog.querySelector('[data-role="smart-preview"]');
       const submitBtn = quickAddDialog.querySelector('[data-role="smart-submit"]');
-      if (previewEl) previewEl.innerHTML = previewState.html;
+      if (previewEl) {
+        previewEl.innerHTML = previewState.html;
+        previewEl.classList.toggle('is-hidden', !previewState.hasAmount);
+      }
       if (submitBtn) submitBtn.disabled = !previewState.hasAmount;
     }
   } else if (action === 'inline-cash-input') {

@@ -1,5 +1,5 @@
 import { WALLET_QUICK_PRESETS } from '../lib/db/seed.js';
-import { formatVndPrivacy } from '../lib/format/vnd.js';
+import { formatVndPrivacy, formatVndPrivacyHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { computeBudgetProgress, computeWalletSummaries } from '../lib/ledger/balances.js';
 import { escapeHtml, formatMonthLabel } from './dom.js';
@@ -571,17 +571,21 @@ export function renderWalletsPlanView(state) {
           <div class="card-header-main">
             <h2 class="card-title">${escapeHtml(t(lang, 'budgetsTitle'))}</h2>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" data-action="open-budget-sheet">
-            ${icon('plus', 14)}
-            <span>${escapeHtml(t(lang, 'addBudget'))}</span>
-          </button>
+          ${
+            budgets.length > 0
+              ? `<button type="button" class="btn btn-primary btn-sm" data-action="open-budget-sheet">
+                  ${icon('plus', 14)}
+                  <span>${escapeHtml(t(lang, 'addBudget'))}</span>
+                </button>`
+              : ''
+          }
         </div>
 
         ${
           budgets.length === 0
-            ? `<div style="text-align:center;padding:18px 8px;">
-                <p class="text-muted" style="margin:0 0 10px;font-size:0.75rem;">${escapeHtml(t(lang, 'noBudgetsEmpty'))}</p>
-                <button type="button" class="btn btn-tinted btn-sm" data-action="open-budget-sheet">
+            ? `<div style="text-align:center;padding:24px 8px;">
+                <p class="text-muted" style="margin:0 0 12px;font-size:0.75rem;">${escapeHtml(t(lang, 'noBudgetsEmpty'))}</p>
+                <button type="button" class="btn btn-primary btn-sm" data-action="open-budget-sheet">
                   ${icon('plus', 14)}
                   <span>${escapeHtml(t(lang, 'addBudget'))}</span>
                 </button>
@@ -617,8 +621,8 @@ export function renderWalletsPlanView(state) {
                             <span class="budget-plan-name">${escapeHtml(title)}</span>
                           </div>
                           <div class="budget-plan-vals tabular">
-                            <span class="${b.status === 'exceeded' ? 'text-expense' : ''}" style="font-weight:600;">${escapeHtml(formatVndPrivacy(b.spent, lang, hideBalances))}</span>
-                            <span class="text-muted"> / ${escapeHtml(formatVndPrivacy(b.limitAmount, lang, hideBalances))}</span>
+                            <span class="${b.status === 'exceeded' ? 'text-expense' : ''}" style="font-weight:600;">${formatVndPrivacyHtml(b.spent, lang, hideBalances)}</span>
+                            <span class="text-muted"> / ${formatVndPrivacyHtml(b.limitAmount, lang, hideBalances)}</span>
                           </div>
                         </div>
                         <div class="budget-plan-track">
@@ -640,17 +644,21 @@ export function renderWalletsPlanView(state) {
           <div class="card-header-main">
             <h2 class="card-title">${escapeHtml(t(lang, 'recurringTitle'))}</h2>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" data-action="open-recurring-sheet">
-            ${icon('plus', 14)}
-            <span>${escapeHtml(t(lang, 'addRecurring'))}</span>
-          </button>
+          ${
+            rules.length > 0
+              ? `<button type="button" class="btn btn-primary btn-sm" data-action="open-recurring-sheet">
+                  ${icon('plus', 14)}
+                  <span>${escapeHtml(t(lang, 'addRecurring'))}</span>
+                </button>`
+              : ''
+          }
         </div>
 
         ${
           rules.length === 0
-            ? `<div style="text-align:center;padding:18px 8px;">
-                <p class="text-muted" style="margin:0 0 10px;font-size:0.75rem;">${escapeHtml(t(lang, 'noRecurringEmpty'))}</p>
-                <button type="button" class="btn btn-tinted btn-sm" data-action="open-recurring-sheet">
+            ? `<div style="text-align:center;padding:24px 8px;">
+                <p class="text-muted" style="margin:0 0 12px;font-size:0.75rem;">${escapeHtml(t(lang, 'noRecurringEmpty'))}</p>
+                <button type="button" class="btn btn-primary btn-sm" data-action="open-recurring-sheet">
                   ${icon('plus', 14)}
                   <span>${escapeHtml(t(lang, 'addRecurring'))}</span>
                 </button>
@@ -674,7 +682,7 @@ export function renderWalletsPlanView(state) {
                             <span class="recurring-row-sub tabular">${escapeHtml(t(lang, 'recurringMonthlyPrefix', { day: rule.dayOfMonth || 1 }))} • ${escapeHtml(walletName)}</span>
                           </div>
                           <span class="recurring-row-amt tabular ${rule.type === 'income' ? 'text-income' : 'text-expense'}">
-                            ${rule.type === 'income' ? '+' : '-'}${escapeHtml(formatVndPrivacy(rule.amount, lang, hideBalances))}
+                            ${rule.type === 'income' ? '+' : '-'}${formatVndPrivacyHtml(rule.amount, lang, hideBalances)}
                           </span>
                         </button>
                         <div class="recurring-row-footer">

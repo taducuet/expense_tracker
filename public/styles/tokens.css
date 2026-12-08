@@ -16,8 +16,8 @@
   --surface-scrim: rgba(0, 0, 0, 0.45);
 
   /* 2. Borders (Light Mode — Subtle Crisp Hairlines) */
-  --border-subtle: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-strong: rgba(15, 23, 42, 0.14);
   --border-card: 1px solid var(--border-subtle);
 
   /* 3. Text & Financial Ink Roles (WCAG AA/AAA Verified) */
@@ -25,30 +25,30 @@
   --text-secondary: #52525B;
   --text-muted: #52525B;
 
-  --ink-accent: #1557D6;
+  --ink-accent: #0F172A;
   --ink-income: #157A3B;
   --ink-expense: #C62828;
-  --ink-transfer: #1557D6;
+  --ink-transfer: #52525B;
   --ink-warning: #8A4F00;
 
   /* 4. Semantic Brand, Status & CTA Hierarchy Tokens */
-  --accent-primary: #1557D6;
-  --accent-primary-soft: #EBF2FE;
+  --accent-primary: #0F172A;
+  --accent-primary-soft: rgba(15, 23, 42, 0.07);
   --accent-income: #157A3B;
   --accent-income-soft: #EAF7EE;
   --accent-expense: #C62828;
   --accent-expense-soft: #FDEEEE;
-  --accent-transfer: #1557D6;
-  --accent-transfer-soft: #EBF2FE;
+  --accent-transfer: #52525B;
+  --accent-transfer-soft: rgba(15, 23, 42, 0.06);
   --accent-warning: #D97706;
   --accent-warning-soft: #FEF3C7;
   --badge-warning-solid-bg: #F59E0B;
   --badge-warning-solid-fg: #1F1300;
 
-  --btn-primary-bg: #1557D6;
+  --btn-primary-bg: #0F172A;
   --btn-primary-fg: #FFFFFF;
-  --btn-tinted-bg: #EBF2FE;
-  --btn-tinted-fg: #1557D6;
+  --btn-tinted-bg: rgba(15, 23, 42, 0.06);
+  --btn-tinted-fg: #0F172A;
   --btn-ghost-bg: transparent;
   --btn-ghost-fg: var(--text-secondary);
   --btn-ghost-border: var(--border-strong);
@@ -56,17 +56,18 @@
   --btn-income-fg: #FFFFFF;
 
   --toggle-track-off: #D4D4D8;
-  --toggle-track-on: #1557D6;
+  --toggle-track-on: #0F172A;
   --toggle-thumb: #FFFFFF;
+  --toggle-thumb-on: #FFFFFF;
 
   /* 5. Financial Widget Surfaces */
   --kpi-income-bg: #EAF7EE;
   --kpi-expense-bg: #FDEEEE;
-  --budget-strip-bg: #EBF2FE;
-  --budget-track-bg: #D0E0FC;
-  --budget-fill-bg: #1557D6;
+  --budget-strip-bg: rgba(15, 23, 42, 0.04);
+  --budget-track-bg: rgba(15, 23, 42, 0.10);
+  --budget-fill-bg: #0F172A;
   --nav-bar-bg: rgba(255, 255, 255, 0.95);
-  --nav-bar-border: rgba(15, 23, 42, 0.08);
+  --nav-bar-border: rgba(15, 23, 42, 0.06);
 
   /* 6. Backward-Compatible System & Semantic Surface Aliases */
   --bg-canvas: var(--surface-page);
@@ -75,15 +76,15 @@
   --bg-muted: var(--surface-hover);
   --bg-scrim: var(--surface-scrim);
 
-  --md-sys-color-primary: #1557D6;
+  --md-sys-color-primary: #0F172A;
   --md-sys-color-on-primary: #FFFFFF;
-  --md-sys-color-primary-container: #DCE7FB;
-  --md-sys-color-on-primary-container: #07214A;
+  --md-sys-color-primary-container: rgba(15, 23, 42, 0.08);
+  --md-sys-color-on-primary-container: #0F172A;
 
-  --md-sys-color-secondary: #475569;
+  --md-sys-color-secondary: #52525B;
   --md-sys-color-on-secondary: #FFFFFF;
-  --md-sys-color-secondary-container: #EBF2FE;
-  --md-sys-color-on-secondary-container: #0D2D6C;
+  --md-sys-color-secondary-container: rgba(15, 23, 42, 0.06);
+  --md-sys-color-on-secondary-container: #0F172A;
 
   --md-sys-color-tertiary: #5D587B;
   --md-sys-color-tertiary-container: #E6DEFF;
@@ -109,7 +110,7 @@
 
   --md-sys-color-inverse-surface: #18181B;
   --md-sys-color-inverse-on-surface: #F4F4F5;
-  --md-sys-color-inverse-primary: #60A5FA;
+  --md-sys-color-inverse-primary: #FFFFFF;
   --md-sys-color-scrim: var(--surface-scrim);
 
   /* 7. Elevation & Shape Scale (rounded-t-2xl = 16px bottom sheets, crisp cards) */
@@ -176,17 +177,17 @@
   --nav-bar-height: 56px;
   --fab-size: 56px;
 
-  --dash-hero-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(245, 245, 247, 0) 100%);
+  --dash-hero-bg: none;
   --dash-pill-bg: #FFFFFF;
-  --dash-pill-border: rgba(15, 23, 42, 0.08);
+  --dash-pill-border: transparent;
   --dash-pill-fg: #52525B;
   --dash-pill-active-bg: #0F172A;
   --dash-pill-active-fg: #FFFFFF;
   --alert-warn-bg: #FFFBEB;
-  --alert-warn-border: #FDE68A;
+  --alert-warn-border: rgba(217, 119, 6, 0.16);
   --alert-warn-icon-bg: #FEF3C7;
   --alert-danger-bg: #FFF1F2;
-  --alert-danger-border: #FECDD3;
+  --alert-danger-border: rgba(198, 40, 40, 0.16);
   --alert-danger-icon-bg: #FFE4E6;
 
   /* 10. Motion & Z-Index Layering */
@@ -213,68 +214,69 @@ html[data-theme="dark"] {
   --surface-scrim: rgba(0, 0, 0, 0.78);
 
   /* 2. Borders (AMOLED Crisp Translucent Hairlines) */
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --border-card: 1px solid rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-card: 1px solid rgba(255, 255, 255, 0.06);
 
   /* 3. Text & Financial Ink Roles (WCAG AA/AAA Verified on #000/#111113/#1C1C1E) */
   --text-primary: #F4F4F5;
   --text-secondary: #A1A1AA;
   --text-muted: #A1A1AA;
 
-  --ink-accent: #60A5FA;
-  --ink-income: #4ADE80;
-  --ink-expense: #FB7185;
-  --ink-transfer: #60A5FA;
+  --ink-accent: #F4F4F5;
+  --ink-income: #34D399;
+  --ink-expense: #F87171;
+  --ink-transfer: #A1A1AA;
   --ink-warning: #FBBF24;
 
   /* 4. Semantic Brand, Status & CTA Hierarchy Tokens */
-  --accent-primary: #60A5FA;
-  --accent-primary-soft: rgba(96, 165, 250, 0.14);
-  --accent-income: #4ADE80;
-  --accent-income-soft: #0D2618;
-  --accent-expense: #FB7185;
-  --accent-expense-soft: #2A1216;
-  --accent-transfer: #60A5FA;
-  --accent-transfer-soft: #111B2E;
+  --accent-primary: #FFFFFF;
+  --accent-primary-soft: rgba(255, 255, 255, 0.10);
+  --accent-income: #34D399;
+  --accent-income-soft: #0B261C;
+  --accent-expense: #F87171;
+  --accent-expense-soft: #2A1315;
+  --accent-transfer: #A1A1AA;
+  --accent-transfer-soft: rgba(255, 255, 255, 0.06);
   --accent-warning: #FBBF24;
   --accent-warning-soft: #2B1E08;
   --badge-warning-solid-bg: #FBBF24;
   --badge-warning-solid-fg: #1C1100;
 
-  --btn-primary-bg: #60A5FA;
-  --btn-primary-fg: #041630;
-  --btn-tinted-bg: #172554;
-  --btn-tinted-fg: #DBEAFE;
+  --btn-primary-bg: #FFFFFF;
+  --btn-primary-fg: #000000;
+  --btn-tinted-bg: rgba(255, 255, 255, 0.06);
+  --btn-tinted-fg: #F4F4F5;
   --btn-ghost-bg: transparent;
   --btn-ghost-fg: var(--text-secondary);
-  --btn-ghost-border: rgba(255, 255, 255, 0.14);
-  --btn-income-bg: #4ADE80;
-  --btn-income-fg: #052E16;
+  --btn-ghost-border: rgba(255, 255, 255, 0.12);
+  --btn-income-bg: #34D399;
+  --btn-income-fg: #022C22;
 
   --toggle-track-off: #2C2C2E;
-  --toggle-track-on: #60A5FA;
+  --toggle-track-on: #FFFFFF;
   --toggle-thumb: #FFFFFF;
+  --toggle-thumb-on: #000000;
 
   /* 5. Financial Widget Surfaces */
-  --kpi-income-bg: #0D2618;
-  --kpi-expense-bg: #2A1216;
-  --budget-strip-bg: #111B2E;
-  --budget-track-bg: #1E2E4D;
-  --budget-fill-bg: #60A5FA;
+  --kpi-income-bg: #0B261C;
+  --kpi-expense-bg: #2A1315;
+  --budget-strip-bg: rgba(255, 255, 255, 0.05);
+  --budget-track-bg: rgba(255, 255, 255, 0.08);
+  --budget-fill-bg: #FFFFFF;
   --nav-bar-bg: rgba(17, 17, 19, 0.95);
-  --nav-bar-border: rgba(255, 255, 255, 0.10);
+  --nav-bar-border: rgba(255, 255, 255, 0.06);
 
   /* 6. Backward-Compatible System Aliases */
-  --md-sys-color-primary: #60A5FA;
-  --md-sys-color-on-primary: #041630;
-  --md-sys-color-primary-container: #172554;
-  --md-sys-color-on-primary-container: #DBEAFE;
+  --md-sys-color-primary: #FFFFFF;
+  --md-sys-color-on-primary: #000000;
+  --md-sys-color-primary-container: rgba(255, 255, 255, 0.10);
+  --md-sys-color-on-primary-container: #F4F4F5;
 
   --md-sys-color-secondary: #A1A1AA;
   --md-sys-color-on-secondary: #111113;
-  --md-sys-color-secondary-container: #172554;
-  --md-sys-color-on-secondary-container: #DBEAFE;
+  --md-sys-color-secondary-container: rgba(255, 255, 255, 0.08);
+  --md-sys-color-on-secondary-container: #F4F4F5;
 
   --md-sys-color-tertiary: #C4B5FD;
   --md-sys-color-tertiary-container: #2E1065;
@@ -293,32 +295,32 @@ html[data-theme="dark"] {
   --md-sys-color-outline: var(--border-strong);
   --md-sys-color-outline-variant: var(--border-subtle);
 
-  --md-sys-color-error: #FB7185;
+  --md-sys-color-error: #F87171;
   --md-sys-color-on-error: #4C0519;
   --md-sys-color-error-container: #3B1119;
   --md-sys-color-on-error-container: #FECDD3;
 
   --md-sys-color-inverse-surface: #F4F4F5;
   --md-sys-color-inverse-on-surface: #09090B;
-  --md-sys-color-inverse-primary: #1557D6;
+  --md-sys-color-inverse-primary: #0F172A;
   --md-sys-color-scrim: var(--surface-scrim);
 
-  /* 7. Elevation (AMOLED uses hairline borders instead of heavy shadows) */
+  /* 7. Elevation (AMOLED uses surface contrast and subtle dividers) */
   --shadow-sm: none;
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.72);
   --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.68);
   --shadow-fab: var(--shadow-floating);
 
-  --dash-hero-bg: linear-gradient(180deg, rgba(29, 78, 216, 0.18) 0%, rgba(17, 24, 39, 0.08) 55%, rgba(0, 0, 0, 0) 100%);
-  --dash-pill-bg: #141416;
-  --dash-pill-border: rgba(255, 255, 255, 0.10);
+  --dash-hero-bg: none;
+  --dash-pill-bg: rgba(255, 255, 255, 0.06);
+  --dash-pill-border: transparent;
   --dash-pill-fg: #A1A1AA;
   --dash-pill-active-bg: #FFFFFF;
-  --dash-pill-active-fg: #09090B;
-  --alert-warn-bg: rgba(245, 158, 11, 0.10);
-  --alert-warn-border: rgba(245, 158, 11, 0.24);
-  --alert-warn-icon-bg: rgba(245, 158, 11, 0.16);
-  --alert-danger-bg: rgba(244, 63, 94, 0.10);
-  --alert-danger-border: rgba(244, 63, 94, 0.24);
-  --alert-danger-icon-bg: rgba(244, 63, 94, 0.16);
+  --dash-pill-active-fg: #000000;
+  --alert-warn-bg: rgba(245, 158, 11, 0.08);
+  --alert-warn-border: rgba(245, 158, 11, 0.16);
+  --alert-warn-icon-bg: rgba(245, 158, 11, 0.14);
+  --alert-danger-bg: rgba(248, 113, 113, 0.08);
+  --alert-danger-border: rgba(248, 113, 113, 0.16);
+  --alert-danger-icon-bg: rgba(248, 113, 113, 0.14);
 }

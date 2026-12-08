@@ -1,4 +1,4 @@
-import { formatVndPrivacy } from '../lib/format/vnd.js';
+import { formatVndPrivacy, formatVndPrivacyHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import {
   buildMonthlyCalendarGrid,
@@ -47,7 +47,7 @@ function renderTxCompactRow(tx, { catMap, walletMap, lang, hideBalances }) {
         </span>
       </span>
       <span class="day-tx-amount tabular ${amtCls}" style="font-size:0.9375rem;">
-        ${amtPrefix}${escapeHtml(formatVndPrivacy(tx.amount, lang, hideBalances))}
+        ${amtPrefix}${formatVndPrivacyHtml(tx.amount, lang, hideBalances)}
       </span>
     </button>
   `;
@@ -96,21 +96,22 @@ export function renderAnalyticsView(state) {
     }
   }
 
+  const formatPrivacyCompactHtml = (val, signed = false) => formatVndPrivacyHtml(val, lang, hideBalances, { signed });
+
   const momHeaderBadge =
     mom.previousTotal === 0 && mom.currentTotal > 0
-      ? `<span class="badge badge-new tabular" data-role="mom-total-badge">${escapeHtml(t(lang, 'momNewBadge'))} • ${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))}</span>`
+      ? `<span class="badge badge-new tabular" data-role="mom-total-badge">${escapeHtml(t(lang, 'momNewBadge'))} • ${formatPrivacyCompactHtml(mom.totalDiff, true)}</span>`
       : mom.previousTotal === 0 && mom.currentTotal === 0
-        ? `<span class="badge badge-muted tabular" data-role="mom-total-badge">${escapeHtml(formatVndPrivacy(0, lang, hideBalances))}</span>`
+        ? `<span class="badge badge-muted tabular" data-role="mom-total-badge">${formatPrivacyCompactHtml(0)}</span>`
         : `<span class="badge ${mom.totalDiff <= 0 ? 'badge-income' : 'badge-expense'} tabular" data-role="mom-total-badge">
-            ${mom.totalPctDelta > 0 ? '+' : ''}${mom.totalPctDelta}% (${escapeHtml(formatVndPrivacy(mom.totalDiff, lang, hideBalances, { signed: true }))})
+            ${mom.totalPctDelta > 0 ? '+' : ''}${mom.totalPctDelta}% (${formatPrivacyCompactHtml(mom.totalDiff, true)})
           </span>`;
 
   return `
     <section class="card cal-card">
       <div class="card-header" style="margin-bottom:4px;">
-        <div class="card-header-main" style="display:flex;align-items:center;gap:8px;min-width:0;">
-          <span class="cat-badge-icon" style="width:32px;height:32px;background:var(--accent-primary-soft);color:var(--accent-primary);">${icon('calendar', 17)}</span>
-          <h1 class="card-title">${escapeHtml(t(lang, 'calendarTitle'))}</h1>
+        <div class="card-header-main">
+          <h2 class="card-title">${escapeHtml(t(lang, 'calendarTitle'))}</h2>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
           <span class="badge badge-muted tabular">${cal.monthTransactions.length} ${lang === 'vi' ? 'GD' : 'tx'}</span>
@@ -123,15 +124,15 @@ export function renderAnalyticsView(state) {
       <div class="cal-summary-strip">
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarIncome'))}</div>
-          <div class="cal-summary-val tabular text-income">${escapeHtml(formatVndPrivacy(cal.totalIncome, lang, hideBalances))}</div>
+          <div class="cal-summary-val tabular text-income">${formatVndPrivacyHtml(cal.totalIncome, lang, hideBalances)}</div>
         </div>
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarExpense'))}</div>
-          <div class="cal-summary-val tabular text-expense">${escapeHtml(formatVndPrivacy(cal.totalExpense, lang, hideBalances))}</div>
+          <div class="cal-summary-val tabular text-expense">${formatVndPrivacyHtml(cal.totalExpense, lang, hideBalances)}</div>
         </div>
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarDiff'))}</div>
-          <div class="cal-summary-val tabular ${cal.net >= 0 ? 'text-income' : 'text-expense'}">${escapeHtml(formatVndPrivacy(cal.net, lang, hideBalances, { signed: true }))}</div>
+          <div class="cal-summary-val tabular ${cal.net >= 0 ? 'text-income' : 'text-expense'}">${formatVndPrivacyHtml(cal.net, lang, hideBalances, { signed: true })}</div>
         </div>
       </div>
 
@@ -173,9 +174,9 @@ export function renderAnalyticsView(state) {
                 <div style="min-width:0;">
                   <strong style="font-size:0.9375rem;">${escapeHtml(formatDateHeading(selectedCell.dateKey, lang))}</strong>
                   <div class="text-muted tabular" style="font-size:0.75rem;margin-top:2px;">
-                    <span class="text-income">+${escapeHtml(formatVndPrivacy(selectedCell.income, lang, hideBalances))}</span>
+                    <span class="text-income">+${formatVndPrivacyHtml(selectedCell.income, lang, hideBalances)}</span>
                     <span> • </span>
-                    <span class="text-expense">-${escapeHtml(formatVndPrivacy(selectedCell.expense, lang, hideBalances))}</span>
+                    <span class="text-expense">-${formatVndPrivacyHtml(selectedCell.expense, lang, hideBalances)}</span>
                   </div>
                 </div>
                 <button type="button" class="icon-btn" style="padding:0;" data-action="clear-cal-day" aria-label="${escapeHtml(t(lang, 'close'))}">
@@ -228,7 +229,7 @@ export function renderAnalyticsView(state) {
         <span class="analytics-net-label">${escapeHtml(t(lang, 'netCashflow'))}</span>
         <div class="analytics-net-val-wrap">
           <span class="analytics-net-val tabular ${cashflow.net >= 0 ? 'text-income' : 'text-expense'}">
-            ${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}
+            ${formatVndPrivacyHtml(cashflow.net, lang, hideBalances, { signed: true })}
           </span>
           ${
             cashflow.income > 0
@@ -241,11 +242,11 @@ export function renderAnalyticsView(state) {
       <div class="analytics-io-grid">
         <div class="analytics-io-col">
           <span class="analytics-io-label">${escapeHtml(t(lang, 'shortIncomeLabel'))}</span>
-          <span class="analytics-io-val tabular text-income">${hideBalances ? '•••••• ₫' : `+${escapeHtml(formatVndPrivacy(cashflow.income, lang, false))}`}</span>
+          <span class="analytics-io-val tabular text-income">${hideBalances ? '••••••<span class="vnd-sym">₫</span>' : `+${formatVndPrivacyHtml(cashflow.income, lang, false)}`}</span>
         </div>
         <div class="analytics-io-col analytics-io-col--divider">
           <span class="analytics-io-label">${escapeHtml(t(lang, 'shortExpenseLabel'))}</span>
-          <span class="analytics-io-val tabular text-expense">${hideBalances ? '•••••• ₫' : `-${escapeHtml(formatVndPrivacy(cashflow.expense, lang, false))}`}</span>
+          <span class="analytics-io-val tabular text-expense">${hideBalances ? '••••••<span class="vnd-sym">₫</span>' : `-${formatVndPrivacyHtml(cashflow.expense, lang, false)}`}</span>
         </div>
       </div>
     </section>
@@ -316,7 +317,7 @@ export function renderAnalyticsView(state) {
                       <div class="mom-cat-info">
                         <div class="mom-cat-name">${escapeHtml(name)}</div>
                         <div class="mom-cat-sub tabular">
-                          ${escapeHtml(formatVndPrivacy(d.currentAmount, lang, hideBalances))} vs ${escapeHtml(formatVndPrivacy(d.previousAmount, lang, hideBalances))}
+                          ${formatVndPrivacyHtml(d.currentAmount, lang, hideBalances)} vs ${formatVndPrivacyHtml(d.previousAmount, lang, hideBalances)}
                         </div>
                       </div>
                     </div>

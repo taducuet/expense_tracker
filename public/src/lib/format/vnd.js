@@ -55,6 +55,49 @@ export function formatVndPrivacy(amount, locale = 'vi', hideBalances = false, op
   return formatVnd(amount, locale, opts);
 }
 
+function escapeVndHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function styleVndSymbolHtml(text) {
+  const escaped = escapeVndHtml(text);
+  if (escaped.endsWith(' ₫')) {
+    return `${escaped.slice(0, -2)}<span class="vnd-sym">₫</span>`;
+  }
+  if (escaped.endsWith('₫')) {
+    return `${escaped.slice(0, -1)}<span class="vnd-sym">₫</span>`;
+  }
+  return escaped;
+}
+
+/**
+ * Format an integer VND amount as HTML with muted smaller currency symbol (`<span class="vnd-sym">₫</span>`).
+ * @param {number} amount
+ * @param {'vi'|'en'} [locale='vi']
+ * @param {{ signed?: boolean, compact?: boolean, showSymbol?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatVndHtml(amount, locale = 'vi', opts = {}) {
+  return styleVndSymbolHtml(formatVnd(amount, locale, opts));
+}
+
+/**
+ * Privacy-aware HTML formatter with muted smaller `₫` symbol.
+ * @param {number} amount
+ * @param {'vi'|'en'} [locale='vi']
+ * @param {boolean} [hideBalances=false]
+ * @param {{ signed?: boolean, compact?: boolean, showSymbol?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatVndPrivacyHtml(amount, locale = 'vi', hideBalances = false, opts = {}) {
+  return styleVndSymbolHtml(formatVndPrivacy(amount, locale, hideBalances, opts));
+}
+
 /**
  * Parse a Vietnamese/English shorthand token such as:
  * "35k" -> 35000, "1tr5" -> 1500000, "1m5" -> 1500000, "1.5tr" -> 1500000,

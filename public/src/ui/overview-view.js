@@ -1,4 +1,4 @@
-import { formatVndPrivacy } from '../lib/format/vnd.js';
+import { formatVndPrivacy, formatVndPrivacyHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import {
   computeBudgetProgress,
@@ -8,7 +8,7 @@ import {
   toMonthKey,
 } from '../lib/ledger/balances.js';
 import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
-import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './dom.js';
+import { escapeHtml, formatMonthLabel, formatTimeShort } from './dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
 
@@ -33,6 +33,19 @@ function normalizeSearchText(str) {
     .replace(/Đ/g, 'd')
     .toLowerCase()
     .trim();
+}
+
+function formatDateGroupLabel(dateKey, lang) {
+  if (!dateKey) return '';
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const yest = new Date(now.getTime() - 86400000);
+  const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`;
+
+  if (dateKey === todayKey) return t(lang, 'todayLabel');
+  if (dateKey === yestKey) return t(lang, 'yesterdayLabel');
+  const [y, m, d] = dateKey.split('-');
+  return Number(y) === now.getFullYear() ? `${d}/${m}` : `${d}/${m}/${y}`;
 }
 
 export function renderOverviewView(state) {
@@ -101,36 +114,20 @@ export function renderOverviewView(state) {
           .sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')))
           .slice(0, 8);
 
+  const groupedTxs = new Map();
+  for (const tx of displayTxs) {
+    const dk = toDateKey(tx.occurredAt);
+    if (!groupedTxs.has(dk)) groupedTxs.set(dk, []);
+    groupedTxs.get(dk).push(tx);
+  }
+
   return `
     <section class="dash-hero-band" aria-label="${escapeHtml(t(lang, 'myAccountsTitle'))}">
-      <div class="dash-hero-top">
-        <h1 class="dash-hero-title">${escapeHtml(t(lang, 'myAccountsTitle'))}</h1>
-        <div class="dash-hero-actions">
-          <button
-            type="button"
-            class="dash-circle-btn${walletSearchOpen ? ' is-active' : ''}"
-            data-action="toggle-wallet-search"
-            aria-pressed="${walletSearchOpen ? 'true' : 'false'}"
-            aria-label="${lang === 'vi' ? 'Tìm kiếm ví' : 'Search wallets'}"
-          >
-            ${icon('search', 16)}
-          </button>
-          <a
-            href="/settings"
-            class="dash-circle-btn"
-            data-nav="settings"
-            aria-label="${escapeHtml(t(lang, 'navSettings'))}"
-          >
-            ${icon('sliders', 16)}
-          </a>
-        </div>
-      </div>
-
       <div class="dash-assets-card">
         <div class="dash-assets-main">
           <div style="min-width:0;flex:1;">
             <p class="dash-assets-label">${escapeHtml(t(lang, 'totalAssets'))}</p>
-            <div class="dash-assets-amount tabular">${escapeHtml(formatVndPrivacy(totalAssets, lang, hideBalances))}</div>
+            <div class="dash-assets-amount tabular">${formatVndPrivacyHtml(totalAssets, lang, hideBalances)}</div>
           </div>
           <button
             type="button"
@@ -152,7 +149,7 @@ export function renderOverviewView(state) {
           <span class="dash-inuse-left">
             <span class="dash-inuse-dot" aria-hidden="true"></span>
             <span>${escapeHtml(t(lang, 'walletsInUse'))}:</span>
-            <span class="dash-inuse-val tabular">${escapeHtml(formatVndPrivacy(filteredTotal, lang, hideBalances))}</span>
+            <span class="dash-inuse-val tabular">${formatVndPrivacyHtml(filteredTotal, lang, hideBalances)}</span>
           </span>
           ${icon(walletsCollapsed ? 'chevronDown' : 'chevronUp', 16)}
         </button>
@@ -221,42 +218,47 @@ export function renderOverviewView(state) {
                   : `<button type="button" class="btn btn-ghost btn-sm" data-action="set-wallet-filter" data-filter-type="all">${escapeHtml(t(lang, 'walletFilterAll'))}</button>`
               }
             </div>`
-          : `<div class="dash-wallet-list" aria-label="${escapeHtml(t(lang, 'walletsInUse'))}">
-              ${filteredWallets
-                .map(
-                  (w) => `
-                <article class="dash-wallet-row" data-wallet-id="${escapeHtml(w.id)}">
-                  ${renderWalletIcon(w, 34)}
-                  <div class="dash-wallet-info">
-                    <div class="dash-wallet-name">${escapeHtml(w.name)}</div>
-                    ${
-                      w.bankDiscrepancy !== null && w.bankDiscrepancy !== 0
-                        ? `<div class="dash-wallet-sub tabular">${escapeHtml(
-                            t(lang, 'walletMismatch', {
-                              diff: formatVndPrivacy(w.bankDiscrepancy, lang, hideBalances, { signed: true }),
-                            })
-                          )}</div>`
-                        : ''
-                    }
-                  </div>
-                  <div class="dash-wallet-bal tabular">${escapeHtml(formatVndPrivacy(w.approvedBalance, lang, hideBalances))}</div>
-                  <button
-                    type="button"
-                    class="dash-wallet-more"
-                    data-action="open-wallet-menu"
-                    data-wallet-id="${escapeHtml(w.id)}"
-                    aria-label="${escapeHtml(t(lang, 'walletActionsTitle'))}: ${escapeHtml(w.name)}"
-                  >
-                    ${icon('moreVertical', 16)}
-                  </button>
-                </article>
-              `
-                )
-                .join('')}
-              <button type="button" class="dash-add-wallet-btn" data-action="toggle-add-wallet">
+          : `<div class="dash-section-head">
+              <span class="dash-section-label">${escapeHtml(t(lang, 'walletsTitle'))}</span>
+              <button type="button" class="dash-inline-add-btn" data-action="toggle-add-wallet">
                 ${icon('plus', 14)}
-                <span>${escapeHtml(t(lang, 'addWallet'))}</span>
+                <span>${escapeHtml(lang === 'vi' ? 'Thêm' : 'Add')}</span>
               </button>
+            </div>
+            <div class="dash-wallets-card">
+              <div class="dash-wallet-list" aria-label="${escapeHtml(t(lang, 'walletsInUse'))}">
+                ${filteredWallets
+                  .map(
+                    (w) => `
+                  <article class="dash-wallet-row" data-wallet-id="${escapeHtml(w.id)}">
+                    ${renderWalletIcon(w, 34)}
+                    <div class="dash-wallet-info">
+                      <div class="dash-wallet-name">${escapeHtml(w.name)}</div>
+                      ${
+                        w.bankDiscrepancy !== null && w.bankDiscrepancy !== 0
+                          ? `<div class="dash-wallet-sub tabular">${escapeHtml(
+                              t(lang, 'walletMismatch', {
+                                diff: formatVndPrivacy(w.bankDiscrepancy, lang, hideBalances, { signed: true }),
+                              })
+                            )}</div>`
+                          : ''
+                      }
+                    </div>
+                    <div class="dash-wallet-bal tabular">${formatVndPrivacyHtml(w.approvedBalance, lang, hideBalances)}</div>
+                    <button
+                      type="button"
+                      class="dash-wallet-more"
+                      data-action="open-wallet-menu"
+                      data-wallet-id="${escapeHtml(w.id)}"
+                      aria-label="${escapeHtml(t(lang, 'walletActionsTitle'))}: ${escapeHtml(w.name)}"
+                    >
+                      ${icon('moreVertical', 16)}
+                    </button>
+                  </article>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>`
     }
 
@@ -318,15 +320,15 @@ export function renderOverviewView(state) {
       <div class="cal-summary-strip">
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarIncome'))}</div>
-          <div class="cal-summary-val tabular text-income">${escapeHtml(formatVndPrivacy(cashflow.income, lang, hideBalances))}</div>
+          <div class="cal-summary-val tabular text-income">${formatVndPrivacyHtml(cashflow.income, lang, hideBalances)}</div>
         </div>
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarExpense'))}</div>
-          <div class="cal-summary-val tabular text-expense">${escapeHtml(formatVndPrivacy(cashflow.expense, lang, hideBalances))}</div>
+          <div class="cal-summary-val tabular text-expense">${formatVndPrivacyHtml(cashflow.expense, lang, hideBalances)}</div>
         </div>
         <div class="cal-summary-col">
           <div class="cal-summary-label">${escapeHtml(t(lang, 'calendarDiff'))}</div>
-          <div class="cal-summary-val tabular ${cashflow.net >= 0 ? 'text-transfer' : 'text-expense'}">${escapeHtml(formatVndPrivacy(cashflow.net, lang, hideBalances, { signed: true }))}</div>
+          <div class="cal-summary-val tabular ${cashflow.net >= 0 ? 'text-transfer' : 'text-expense'}">${formatVndPrivacyHtml(cashflow.net, lang, hideBalances, { signed: true })}</div>
         </div>
       </div>
     </section>
@@ -349,8 +351,8 @@ export function renderOverviewView(state) {
               </span>
             </div>
             <div class="budget-strip-meta">
-              <span>${escapeHtml(t(lang, 'spentLabel'))} <strong class="budget-strip-spent tabular">${escapeHtml(formatVndPrivacy(primaryBudget.spent, lang, hideBalances))}</strong></span>
-              <span class="tabular">/ ${escapeHtml(formatVndPrivacy(primaryBudget.limitAmount, lang, hideBalances))}</span>
+              <span>${escapeHtml(t(lang, 'spentLabel'))} <strong class="budget-strip-spent tabular">${formatVndPrivacyHtml(primaryBudget.spent, lang, hideBalances)}</strong></span>
+              <span class="tabular">/ ${formatVndPrivacyHtml(primaryBudget.limitAmount, lang, hideBalances)}</span>
             </div>
             <div class="budget-strip-track">
               <div class="budget-strip-fill ${primaryBudget.status === 'exceeded' ? 'is-exceeded' : ''}" style="width:${Math.min(100, Math.max(0, primaryBudget.pct))}%"></div>
@@ -380,41 +382,44 @@ export function renderOverviewView(state) {
               </button>
             </div>`
           : `<div class="dash-tx-list">
-              ${displayTxs
-                .map((tx) => {
-                  const cat = catMap.get(tx.categoryId);
-                  const wallet = walletMap.get(tx.walletId);
-                  const toWallet = tx.toWalletId ? walletMap.get(tx.toWalletId) : null;
-                  const isTransfer = tx.type === 'transfer';
-                  const isIncome = tx.type === 'income';
-                  const catLabel = isTransfer
-                    ? `${wallet?.name || ''} → ${toWallet?.name || ''}`
-                    : cat
-                      ? lang === 'vi'
-                        ? cat.nameVi
-                        : cat.nameEn
-                      : t(lang, 'autoClassifiedHint');
-                  const amtPrefix = hideBalances ? '' : isTransfer ? '' : isIncome ? '+' : '-';
-                  const amtCls = isIncome ? 'is-income' : isTransfer ? 'is-transfer' : 'is-expense';
-                  const dk = toDateKey(tx.occurredAt);
-                  const datePart = formatDateHeading(dk, lang);
-                  const timePart = formatTimeShort(tx.occurredAt);
-                  const metaLine = [catLabel, timePart ? `${datePart}, ${timePart}` : datePart]
-                    .filter(Boolean)
-                    .join(' • ');
-                  return `
-                    <button type="button" class="day-tx-row" data-action="open-tx-detail" data-tx-id="${escapeHtml(tx.id)}">
-                      ${resolveTxIcon(tx, cat)}
-                      <span class="tx-main">
-                        <span class="tx-title" style="display:block;">${escapeHtml(tx.note || catLabel)}</span>
-                        <span class="tx-meta">${escapeHtml(metaLine)}</span>
-                      </span>
-                      <span class="day-tx-amount tabular ${amtCls}">
-                        ${amtPrefix}${escapeHtml(formatVndPrivacy(tx.amount, lang, hideBalances))}
-                      </span>
-                    </button>
-                  `;
-                })
+              ${Array.from(groupedTxs.entries())
+                .map(
+                  ([dk, txs]) => `
+                <div class="dash-tx-group-label">${escapeHtml(formatDateGroupLabel(dk, lang))}</div>
+                ${txs
+                  .map((tx) => {
+                    const cat = catMap.get(tx.categoryId);
+                    const wallet = walletMap.get(tx.walletId);
+                    const toWallet = tx.toWalletId ? walletMap.get(tx.toWalletId) : null;
+                    const isTransfer = tx.type === 'transfer';
+                    const isIncome = tx.type === 'income';
+                    const catLabel = isTransfer
+                      ? `${wallet?.name || ''} → ${toWallet?.name || ''}`
+                      : cat
+                        ? lang === 'vi'
+                          ? cat.nameVi
+                          : cat.nameEn
+                        : t(lang, 'autoClassifiedHint');
+                    const amtPrefix = hideBalances ? '' : isTransfer ? '' : isIncome ? '+' : '-';
+                    const amtCls = isIncome ? 'is-income' : isTransfer ? 'is-transfer' : 'is-expense';
+                    const timePart = formatTimeShort(tx.occurredAt);
+                    const metaLine = [catLabel, timePart].filter(Boolean).join(' • ');
+                    return `
+                      <button type="button" class="day-tx-row" data-action="open-tx-detail" data-tx-id="${escapeHtml(tx.id)}">
+                        ${resolveTxIcon(tx, cat)}
+                        <span class="tx-main">
+                          <span class="tx-title" style="display:block;">${escapeHtml(tx.note || catLabel)}</span>
+                          <span class="tx-meta">${escapeHtml(metaLine)}</span>
+                        </span>
+                        <span class="day-tx-amount tabular ${amtCls}">
+                          ${amtPrefix}${formatVndPrivacyHtml(tx.amount, lang, hideBalances)}
+                        </span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              `
+                )
                 .join('')}
             </div>`
       }

@@ -1,6 +1,6 @@
 import { classifyTransactionInstant } from '../lib/classifier/auto-classify.js';
 import { WALLET_QUICK_PRESETS } from '../lib/db/seed.js';
-import { formatVnd } from '../lib/format/vnd.js';
+import { formatVnd, formatVndHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { parseSmartText } from '../lib/parsers/smart-text.js';
 import { escapeHtml } from './dom.js';
@@ -18,7 +18,7 @@ export function renderSmartQuickAddPreview(state) {
   if (!hasAmount) {
     return {
       hasAmount: false,
-      html: `<div class="text-muted" style="font-size:0.875rem;">${escapeHtml(t(lang, 'smartTextPreviewEmpty'))}</div>`,
+      html: '',
     };
   }
 
@@ -30,27 +30,27 @@ export function renderSmartQuickAddPreview(state) {
     snapshot.categories
   ).categoryId;
   const predictedCat = snapshot.categories.find((c) => c.id === catId) || null;
+  const catName = predictedCat
+    ? lang === 'vi'
+      ? predictedCat.nameVi
+      : predictedCat.nameEn
+    : t(lang, 'autoClassifiedHint');
+  const amtCls = smartPreview.type === 'income' ? 'text-income' : 'text-expense';
+  const sign = smartPreview.type === 'income' ? '+' : '-';
 
   return {
     hasAmount: true,
-    html: `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-        <span class="tabular ${smartPreview.type === 'income' ? 'text-income' : 'text-expense'}" style="font-size:20px;font-weight:800;">
-          ${smartPreview.type === 'income' ? '+' : '-'}${escapeHtml(formatVnd(smartPreview.amount, lang))}
-        </span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          ${
-            smartWallet
-              ? `<span class="badge badge-muted">${renderWalletIcon(smartWallet, 16)}<span>${escapeHtml(smartWallet.name)}</span></span>`
-              : ''
-          }
-          ${
-            predictedCat
-              ? `<span class="badge badge-transfer">${renderCategoryIcon(predictedCat, 16)}<span>${escapeHtml(lang === 'vi' ? predictedCat.nameVi : predictedCat.nameEn)}</span></span>`
-              : ''
-          }
-        </div>
-      </div>
-      <div class="text-secondary" style="font-size:0.875rem;margin-top:6px;">${escapeHtml(smartPreview.cleanNote)}</div>`,
+    html: `
+      ${predictedCat ? renderCategoryIcon(predictedCat, 22) : ''}
+      <span class="smart-preview-cat">${escapeHtml(catName)}</span>
+      <span class="smart-preview-sep" aria-hidden="true">•</span>
+      <strong class="tabular ${amtCls}" style="flex-shrink:0;">${sign}${formatVndHtml(smartPreview.amount, lang)}</strong>
+      ${
+        smartWallet
+          ? `<span class="smart-preview-sep" aria-hidden="true">•</span><span class="smart-preview-wallet">${escapeHtml(smartWallet.name)}</span>`
+          : ''
+      }
+    `,
   };
 }
 
@@ -136,12 +136,6 @@ export function renderQuickAddSheet(state) {
     quickAdd.tab === 'smart'
       ? parseSmartText(quickAdd.smartText, wallets, activeWalletId)?.amount || 0
       : manualAmount;
-  const formattedAmountInput =
-    manualAmount > 0
-      ? formatVnd(manualAmount, lang, { showSymbol: false })
-      : rawDigits === '0'
-        ? '0'
-        : '';
   const amountColorClass =
     quickAdd.type === 'income'
       ? 'text-income'
@@ -179,11 +173,9 @@ export function renderQuickAddSheet(state) {
 
       <div class="segmented" role="tablist" aria-label="${escapeHtml(t(lang, 'quickAddTitle'))}">
         <button type="button" role="tab" aria-selected="${quickAdd.tab === 'calc' ? 'true' : 'false'}" class="${quickAdd.tab === 'calc' ? 'active' : ''}" data-action="qa-tab" data-tab="calc">
-          ${quickAdd.tab === 'calc' ? icon('check', 14) : ''}
           <span>${escapeHtml(t(lang, 'tabCalculator'))}</span>
         </button>
         <button type="button" role="tab" aria-selected="${quickAdd.tab === 'smart' ? 'true' : 'false'}" class="${quickAdd.tab === 'smart' ? 'active' : ''}" data-action="qa-tab" data-tab="smart">
-          ${quickAdd.tab === 'smart' ? icon('check', 14) : ''}
           <span>${escapeHtml(t(lang, 'tabSmartText'))}</span>
         </button>
       </div>
@@ -204,11 +196,10 @@ export function renderQuickAddSheet(state) {
               placeholder="${escapeHtml(t(lang, 'smartTextPlaceholder'))}"
             />
           </div>
-          <div class="card" data-role="smart-preview" style="background:var(--surface-elevated);">
+          <div class="smart-preview-bar${smartPreviewState.hasAmount ? '' : ' is-hidden'}" data-role="smart-preview">
             ${smartPreviewState.html}
           </div>
           <button type="submit" class="btn btn-primary" data-role="smart-submit" ${!smartPreviewState.hasAmount ? 'disabled' : ''}>
-            ${icon('check', 18)}
             <span>${escapeHtml(t(lang, 'saveTransaction'))}</span>
           </button>
         </form>
@@ -216,9 +207,9 @@ export function renderQuickAddSheet(state) {
           : `
         <form data-form="manual-quick-add" class="qa-manual-form">
           <div class="segmented" role="group" aria-label="${escapeHtml(t(lang, 'entryTypeLabel'))}">
-            <button type="button" aria-pressed="${quickAdd.type === 'expense' ? 'true' : 'false'}" class="${quickAdd.type === 'expense' ? 'active' : ''}" data-action="qa-type" data-type="expense">${quickAdd.type === 'expense' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeExpense'))}</span></button>
-            <button type="button" aria-pressed="${quickAdd.type === 'income' ? 'true' : 'false'}" class="${quickAdd.type === 'income' ? 'active' : ''}" data-action="qa-type" data-type="income">${quickAdd.type === 'income' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeIncome'))}</span></button>
-            <button type="button" aria-pressed="${quickAdd.type === 'transfer' ? 'true' : 'false'}" class="${quickAdd.type === 'transfer' ? 'active' : ''}" data-action="qa-type" data-type="transfer">${quickAdd.type === 'transfer' ? icon('check', 14) : ''}<span>${escapeHtml(t(lang, 'typeTransfer'))}</span></button>
+            <button type="button" aria-pressed="${quickAdd.type === 'expense' ? 'true' : 'false'}" class="${quickAdd.type === 'expense' ? 'active' : ''}" data-action="qa-type" data-type="expense"><span>${escapeHtml(t(lang, 'typeExpense'))}</span></button>
+            <button type="button" aria-pressed="${quickAdd.type === 'income' ? 'true' : 'false'}" class="${quickAdd.type === 'income' ? 'active' : ''}" data-action="qa-type" data-type="income"><span>${escapeHtml(t(lang, 'typeIncome'))}</span></button>
+            <button type="button" aria-pressed="${quickAdd.type === 'transfer' ? 'true' : 'false'}" class="${quickAdd.type === 'transfer' ? 'active' : ''}" data-action="qa-type" data-type="transfer"><span>${escapeHtml(t(lang, 'typeTransfer'))}</span></button>
           </div>
 
           <div class="qa-amount-field">
@@ -243,7 +234,6 @@ export function renderQuickAddSheet(state) {
               <button type="button" aria-pressed="${activeWalletId === w.id ? 'true' : 'false'}" class="wallet-pill ${activeWalletId === w.id ? 'active' : ''}" data-action="qa-wallet" data-wallet-id="${escapeHtml(w.id)}">
                 ${renderWalletIcon(w, 20)}
                 <span>${escapeHtml(w.name)}</span>
-                ${activeWalletId === w.id ? icon('check', 13) : ''}
               </button>
             `
               )
@@ -297,7 +287,6 @@ export function renderQuickAddSheet(state) {
           }
 
           <button type="submit" class="btn btn-primary qa-save-btn" data-role="manual-submit" ${saveDisabled ? 'disabled' : ''}>
-            ${icon('check', 18)}
             <span>${escapeHtml(t(lang, 'saveTransaction'))}</span>
           </button>
         </form>
