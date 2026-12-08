@@ -1,6 +1,31 @@
+import crypto from 'node:crypto';
+
+function verifyBearerAuth(req, expectedSecret, secretEnvName) {
+  const isProduction = process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production';
+  if (!expectedSecret) {
+    if (isProduction) {
+      return { ok: false, status: 500, error: `Server misconfigured: missing ${secretEnvName}` };
+    }
+    return { ok: true };
+  }
+  const auth = String(req.headers?.authorization || '');
+  const expected = `Bearer ${expectedSecret}`;
+  const a = Buffer.from(auth, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, status: 401, error: 'Unauthorized' };
+  }
+  return { ok: true };
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const authCheck = verifyBearerAuth(req, process.env.WEBHOOK_SECRET, 'WEBHOOK_SECRET');
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({ error: authCheck.error });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;

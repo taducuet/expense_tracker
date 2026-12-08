@@ -18,6 +18,7 @@ import {
 } from '../src/lib/ledger/balances.js';
 import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../src/lib/db/seed.js';
 import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
+import { flushSupabaseOutbox, mapOutboxRecordToSupabase } from '../src/lib/db/sync-engine.js';
 import { isAndroidApp, getAndroidStatus, consumeAndroidNotifications } from '../src/lib/native/android-bridge.js';
 import { renderCategoryIcon, renderWalletIcon } from '../src/ui/entity-icons.js';
 import {
@@ -886,6 +887,157 @@ Nội dung giao dịch: Cafe sang`,
   assertEqual(remainingPending[0].dedupKey, 'bidv|2152863578|-25000|17088723|2026-12-08');
 
   freshStore.db?.close();
+  indexedDB.deleteDatabase(dbName);
+});
+
+// 19. Supabase outbox snake_case schema mapper & permanent 4xx vs retryable 5xx handling
+await test('Supabase outbox snake_case mapper, user_id omission/inclusion, and 4xx poison-item drop', async () => {
+  const walletMapped = mapOutboxRecordToSupabase(
+    'wallets',
+    {
+      id: 'wallet_bidv',
+      slug: 'bidv',
+      name: 'BIDV',
+      type: 'bank',
+      accountMask: '215xxx3578',
+      openingBalance: 17193723,
+      latestBankBalance: 17153723,
+      latestBankBalanceAt: '2026-12-08T08:30:00+07:00',
+      sortOrder: 1,
+      isArchived: false,
+      updatedAt: '2026-12-08T01:30:00Z',
+    },
+    'user_uid_1'
+  );
+  assertEqual(walletMapped.user_id, 'user_uid_1');
+  assertEqual(walletMapped.opening_balance, 17193723);
+  assertEqual(walletMapped.latest_bank_balance, 17153723);
+  assertEqual(walletMapped.account_mask, '215xxx3578');
+  assertEqual(walletMapped.sort_order, 1);
+  assert(!('openingBalance' in walletMapped), 'CamelCase openingBalance must not leak');
+
+  const nrecMapped = mapOutboxRecordToSupabase('notification_records', {
+    id: 'nrec_1',
+    provider: 'bidv',
+    sourceApp: 'SmartBanking',
+    rawTitle: 'BIDV',
+    rawBody: '-40,000 VND',
+    dedupeHash: 'h_1',
+    dedupKey: 'bidv|215|-40000|17153723|2026-12-08',
+    serverId: 'srv_1',
+    walletId: 'wallet_bidv',
+    direction: 'out',
+    amount: 40000,
+    balanceAfter: 17153723,
+    occurredAt: '2026-12-08T08:30:00+07:00',
+    status: 'pending',
+    createdAt: '2026-12-08T01:30:00Z',
+  });
+  assert(!('user_id' in nrecMapped), 'Empty userId must omit user_id');
+  assert(!('dedupKey' in nrecMapped), 'Client-only dedupKey must be stripped');
+  assert(!('serverId' in nrecMapped), 'Client-only serverId must be stripped');
+  assertEqual(nrecMapped.dedupe_hash, 'h_1');
+  assertEqual(nrecMapped.balance_after, 17153723);
+
+  const txMapped = mapOutboxRecordToSupabase('transactions', {
+    id: 'tx_1',
+    type: 'expense',
+    amount: 40000,
+    walletId: 'wallet_bidv',
+    categoryId: 'cat_food',
+    note: 'An sang',
+    occurredAt: '2026-12-08T08:30:00+07:00',
+    source: 'notification_approved',
+    classificationState: 'auto_local',
+    notificationRecordId: 'nrec_1',
+    dedupKey: 'k_1',
+    balanceAfter: 17153723,
+    rawNote: 'raw',
+    rawBody: 'body',
+  }, 'u_2');
+  assertEqual(txMapped.wallet_id, 'wallet_bidv');
+  assertEqual(txMapped.category_id, 'cat_food');
+  assertEqual(txMapped.notification_record_id, 'nrec_1');
+  assertEqual(txMapped.user_id, 'u_2');
+  assert(!('dedupKey' in txMapped) && !('balanceAfter' in txMapped) && !('rawBody' in txMapped));
+
+  const budgetMapped = mapOutboxRecordToSupabase('budgets', {
+    id: 'b_1',
+    monthKey: '2026-12',
+    categoryId: 'cat_food',
+    limitAmount: 5000000,
+  });
+  assertEqual(budgetMapped.month_key, '2026-12');
+  assertEqual(budgetMapped.limit_amount, 5000000);
+
+  const ruleMapped = mapOutboxRecordToSupabase('recurring_rules', {
+    id: 'rec_1',
+    title: 'Rent',
+    type: 'expense',
+    amount: 4500000,
+    walletId: 'wallet_bidv',
+    categoryId: 'cat_housing',
+    dayOfMonth: 5,
+    autoPost: false,
+    isActive: true,
+  });
+  assertEqual(ruleMapped.day_of_month, 5);
+  assertEqual(ruleMapped.is_active, true);
+
+  // Flush outbox integration: 400 poison budget dropped, valid wallet still flushes with snake_case body
+  const dbName = `iet_test_outbox_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.updateSettings({
+    supabaseUrl: 'https://mock.supabase.co',
+    supabaseAnonKey: 'anon_key_123',
+    supabaseUserId: 'user_abc',
+  });
+  const initOutbox = await store.getAll('sync_outbox');
+  await store.clearOutboxItems(initOutbox.map((i) => i.id));
+
+  await store.saveBudget({ monthKey: '2026-12', categoryId: 'cat_food', limitAmount: 3000000 });
+  await store.addWallet({ presetId: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 100000 });
+
+  const postedBodies = [];
+  const res400Then200 = await flushSupabaseOutbox({
+    store,
+    isOnline: true,
+    fetchFn: async (url, opts) => {
+      if (url.includes('/rest/v1/budgets')) {
+        return { ok: false, status: 400, text: async () => '{"code":"PGRST204","message":"bad column"}' };
+      }
+      if (url.includes('/rest/v1/wallets') && opts?.method === 'POST') {
+        postedBodies.push(JSON.parse(opts.body));
+        return { ok: true, status: 201, text: async () => '' };
+      }
+      return { ok: true, status: 200, text: async () => '' };
+    },
+  });
+
+  assertEqual(res400Then200.dropped, 1);
+  assertEqual(res400Then200.flushed, 1);
+  assertEqual(postedBodies[0].opening_balance, 100000);
+  assertEqual(postedBodies[0].user_id, 'user_abc');
+  assert(!('openingBalance' in postedBodies[0]));
+
+  const outboxAfterFirst = await store.getAll('sync_outbox');
+  assertEqual(outboxAfterFirst.length, 0);
+
+  // Transient 500 must NOT drop item from outbox
+  await store.addManualTransaction({ type: 'expense', amount: 25000, walletId: 'wallet_bidv', note: 'Pho' });
+  const res500 = await flushSupabaseOutbox({
+    store,
+    isOnline: true,
+    fetchFn: async () => ({ ok: false, status: 500, text: async () => 'server error' }),
+  });
+  assertEqual(res500.flushed, 0);
+  assertEqual(res500.dropped, 0);
+  assertEqual(res500.error, 'HTTP 500');
+  const outboxAfter500 = await store.getAll('sync_outbox');
+  assertEqual(outboxAfter500.length, 1);
+
+  store.db?.close();
   indexedDB.deleteDatabase(dbName);
 });
 

@@ -396,10 +396,10 @@ export class LocalLedgerStore {
     };
   }
 
-  async updateSettings(patch) {
+  async updateSettings(patch, queueSync = true) {
     const current = (await this.getById('settings', 'user_settings')) || DEFAULT_SETTINGS;
     const next = { ...current, ...patch, id: 'user_settings', updatedAt: new Date().toISOString() };
-    await this.put('settings', next, true);
+    await this.put('settings', next, queueSync);
     this.notify({ type: 'settings', settings: next });
     return next;
   }
@@ -875,9 +875,16 @@ export class LocalLedgerStore {
 
   async refineWithAiBackground(tx, categories) {
     try {
+      const settings = await this.getById('settings', 'user_settings');
+      const webhookSecret = String(settings?.webhookSecret || '').trim();
+      if (!webhookSecret) return;
+
       const res = await fetch('/api/ai/classify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${webhookSecret}`,
+        },
         body: JSON.stringify({
           note: tx.note,
           type: tx.type,

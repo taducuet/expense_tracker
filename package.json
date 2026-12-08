@@ -8,6 +8,6 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-server.ps1"
+    "dev": "node scripts/dev-server.mjs"
   }
 }

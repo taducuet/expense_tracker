@@ -7,7 +7,6 @@ import org.json.JSONObject
 class NativeNotificationStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    @Synchronized
     fun enqueue(
         id: String,
         app: String,
@@ -15,7 +14,7 @@ class NativeNotificationStore(context: Context) {
         body: String,
         packageName: String,
         receivedAt: String,
-    ): Boolean {
+    ): Boolean = synchronized(LOCK) {
         val dedupeHash = BankAlertFilter.computeHash(packageName, title, body)
         val hashesArr = parseJsonArray(prefs.getString(KEY_RECENT_HASHES, "[]"))
         for (i in 0 until hashesArr.length()) {
@@ -99,8 +98,7 @@ class NativeNotificationStore(context: Context) {
         return true
     }
 
-    @Synchronized
-    fun consumeAllJson(): String {
+    fun consumeAllJson(): String = synchronized(LOCK) {
         val raw = prefs.getString(KEY_PENDING_QUEUE, "[]") ?: "[]"
         val validated = parseJsonArray(raw).toString()
         if (validated != "[]") {
@@ -109,13 +107,11 @@ class NativeNotificationStore(context: Context) {
         return validated
     }
 
-    @Synchronized
-    fun pendingCount(): Int {
+    fun pendingCount(): Int = synchronized(LOCK) {
         return parseJsonArray(prefs.getString(KEY_PENDING_QUEUE, "[]")).length()
     }
 
-    @Synchronized
-    fun nextNotificationId(): Int {
+    fun nextNotificationId(): Int = synchronized(LOCK) {
         val next = (prefs.getInt(KEY_NOTIF_COUNTER, 1000) + 1)
         val bounded = if (next > 999_999) 1001 else next
         prefs.edit().putInt(KEY_NOTIF_COUNTER, bounded).apply()
@@ -131,6 +127,7 @@ class NativeNotificationStore(context: Context) {
     }
 
     companion object {
+        private val LOCK = Any()
         private const val PREFS_NAME = "iet_native_notifications"
         private const val KEY_PENDING_QUEUE = "pending_queue"
         private const val KEY_RECENT_HASHES = "recent_hashes"

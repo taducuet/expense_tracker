@@ -1,7 +1,20 @@
+import crypto from 'node:crypto';
+
 export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  const isProduction = process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production';
+  if (!cronSecret) {
+    if (isProduction) {
+      return res.status(500).json({ error: 'Server misconfigured: missing CRON_SECRET' });
+    }
+  } else {
+    const auth = String(req.headers?.authorization || '');
+    const expected = `Bearer ${cronSecret}`;
+    const a = Buffer.from(auth, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
   }
 
   const supabaseUrl = process.env.SUPABASE_URL;

@@ -130,9 +130,17 @@ async function parseWithGeminiFallback(rawBody, apiKey, fallbackIso = null) {
 
 export default async function handler(req, res) {
   const expectedSecret = process.env.WEBHOOK_SECRET;
-  if (expectedSecret) {
-    const auth = req.headers.authorization || '';
-    if (auth !== `Bearer ${expectedSecret}`) {
+  const isProduction = process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production';
+  if (!expectedSecret) {
+    if (isProduction) {
+      return res.status(500).json({ error: 'Server misconfigured: missing WEBHOOK_SECRET' });
+    }
+  } else {
+    const auth = String(req.headers?.authorization || '');
+    const expected = `Bearer ${expectedSecret}`;
+    const a = Buffer.from(auth, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
   }
