@@ -7,6 +7,7 @@ import {
   toDateKey,
   toMonthKey,
 } from '../lib/ledger/balances.js';
+import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
 import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
@@ -73,7 +74,7 @@ export function renderOverviewView(state) {
     { id: 'cash', label: t(lang, 'walletFilterCash') },
   ];
 
-  const pendingCount = snapshot.notificationRecords.filter((r) => r.status === 'pending').length;
+  const pendingCount = deduplicatePendingRecords(snapshot.notificationRecords).length;
   const mismatchedWallets = walletSummaries.filter((w) => w.bankDiscrepancy !== null && w.bankDiscrepancy !== 0);
 
   const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey);

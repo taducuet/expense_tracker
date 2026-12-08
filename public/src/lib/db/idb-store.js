@@ -10,7 +10,13 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_WALLETS,
 } from './seed.js';
-import { parseBankNotification } from '../parsers/bank-notifications.js';
+import {
+  buildNotificationDedupFingerprint,
+  DEDUP_FALLBACK_WINDOW_MS,
+  isDuplicateAgainstApprovedTx,
+  isDuplicateRecordMatch,
+  parseBankNotification,
+} from '../parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
 import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
 import { computeWalletSummaries } from '../ledger/balances.js';
@@ -110,6 +116,7 @@ export class LocalLedgerStore {
     this.db = null;
     this.listeners = new Set();
     this.initPromise = null;
+    this.inFlightDedupKeys = new Set();
   }
 
   subscribe(listener) {
@@ -133,6 +140,7 @@ export class LocalLedgerStore {
       this.db = await openIdb(this.dbName);
       await this.seedIfEmpty();
       await this.migrateLegacyDefaultWallets();
+      await this.cleanupDuplicatePendingNotifications();
       return this;
     })();
     return this.initPromise;
@@ -171,8 +179,7 @@ export class LocalLedgerStore {
     return this._putDirect(storeName, record, queueSync);
   }
 
-  async remove(storeName, id, queueSync = true) {
-    await this.init();
+  async _removeDirect(storeName, id, queueSync = true) {
     await txRequest(this.db, storeName, 'readwrite', (s) => s.delete(id));
     if (queueSync && storeName !== 'sync_outbox') {
       await txRequest(this.db, 'sync_outbox', 'readwrite', (s) =>
@@ -186,6 +193,11 @@ export class LocalLedgerStore {
         })
       );
     }
+  }
+
+  async remove(storeName, id, queueSync = true) {
+    await this.init();
+    return this._removeDirect(storeName, id, queueSync);
   }
 
   async seedIfEmpty() {
@@ -294,6 +306,66 @@ export class LocalLedgerStore {
         updatedAt: nowIso,
       });
     });
+  }
+
+  async cleanupDuplicatePendingNotifications() {
+    const [records, transactions] = await Promise.all([
+      txRequest(this.db, 'notification_records', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'transactions', 'readonly', (s) => s.getAll()),
+    ]);
+
+    if (!Array.isArray(records) || records.length === 0) {
+      return { removedCount: 0 };
+    }
+
+    const handled = records.filter((r) => r && (r.status === 'approved' || r.status === 'ignored'));
+    const pending = records
+      .filter((r) => r && r.status === 'pending')
+      .sort((a, b) => {
+        const ka = String(a.createdAt || a.occurredAt || a.id || '');
+        const kb = String(b.createdAt || b.occurredAt || b.id || '');
+        return ka.localeCompare(kb);
+      });
+
+    if (pending.length === 0) {
+      return { removedCount: 0 };
+    }
+
+    const keptPending = [];
+    const duplicatesToRemove = [];
+    const removedIds = new Set();
+
+    for (const rec of pending) {
+      const dupHandled = handled.some((h) => isDuplicateRecordMatch(rec, h));
+      const dupTx = transactions.some((tx) => isDuplicateAgainstApprovedTx(rec, tx));
+      const dupPending = keptPending.some((k) => isDuplicateRecordMatch(rec, k));
+
+      if (dupHandled || dupTx || dupPending) {
+        removedIds.add(rec.id);
+        duplicatesToRemove.push(rec);
+      } else {
+        keptPending.push(rec);
+      }
+    }
+
+    for (const dup of duplicatesToRemove) {
+      await this._removeDirect('notification_records', dup.id, true);
+    }
+
+    for (const rec of keptPending) {
+      const fp = buildNotificationDedupFingerprint(rec);
+      const stalePaired = rec.pairedRecordId && removedIds.has(rec.pairedRecordId);
+      if (!rec.dedupKey || stalePaired) {
+        const patched = {
+          ...rec,
+          dedupKey: rec.dedupKey || fp.dedupKey,
+          ...(stalePaired ? { pairedRecordId: null } : {}),
+        };
+        await this._putDirect('notification_records', patched, true);
+      }
+    }
+
+    return { removedCount: duplicatesToRemove.length };
   }
 
   async getSnapshot() {
@@ -439,112 +511,160 @@ export class LocalLedgerStore {
    * Capture a bank/e-wallet notification into `notification_records` ONLY.
    * NEVER creates an entry in `transactions`.
    */
-  async ingestRawNotification({ app = '', title = '', body = '', serverId = null }) {
+  async ingestRawNotification({ app = '', title = '', body = '', serverId = null, receivedAt = null }) {
     const rawBody = String(body || '').trim();
     if (!rawBody) return { status: 'empty' };
 
-    const parsed = parseBankNotification({ app, title, body: rawBody });
+    const parsed = parseBankNotification({ app, title, body: rawBody, receivedAt });
     if (!parsed || !parsed.amount) {
       return { status: 'unparsed', rawBody };
     }
 
-    const dedupeHash = computeDedupeHash(`${parsed.provider}|${parsed.amount}|${parsed.occurredAt}|${rawBody}`);
-    const existingRecords = await this.getAll('notification_records');
-    const duplicate = existingRecords.find((r) => r.dedupeHash === dedupeHash || (serverId && r.serverId === serverId));
-    if (duplicate) {
-      return { status: 'duplicate', record: duplicate };
+    const fp = buildNotificationDedupFingerprint({ ...parsed, rawBody });
+    const parsedMs = Date.parse(parsed.occurredAt);
+    const occurredMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+    const hashSeed = fp.hasPostBalance
+      ? fp.dedupKey
+      : `${fp.fallbackKey}|${Math.floor(occurredMs / DEDUP_FALLBACK_WINDOW_MS)}`;
+    const dedupeHash = computeDedupeHash(hashSeed);
+
+    const lockKeys = [fp.dedupKey];
+    if (fp.crossAccountKey) {
+      lockKeys.push(fp.crossAccountKey);
+    }
+    if (lockKeys.some((k) => this.inFlightDedupKeys.has(k))) {
+      return { status: 'duplicate', inFlight: true, dedupKey: fp.dedupKey };
+    }
+    for (const k of lockKeys) {
+      this.inFlightDedupKeys.add(k);
     }
 
-    // Auto-provision ONLY the matched bank/e-wallet if user hasn't created it yet
-    if (parsed.walletId) {
-      const existingWallet = await this.getById('wallets', parsed.walletId);
-      if (!existingWallet) {
-        const preset = DEFAULT_WALLETS.find((w) => w.id === parsed.walletId);
-        if (preset) {
-          await this.put('wallets', { ...preset });
-        }
-      } else if (existingWallet.isArchived) {
-        await this.put('wallets', { ...existingWallet, isArchived: false });
-      }
-    }
+    try {
+      const [existingRecords, existingTransactions] = await Promise.all([
+        this.getAll('notification_records'),
+        this.getAll('transactions'),
+      ]);
 
-    const [rules, categories] = await Promise.all([
-      this.getAll('category_rules'),
-      this.getAll('categories'),
-    ]);
-
-    const txType = parsed.direction === 'in' ? 'income' : 'expense';
-    const cls = classifyTransactionInstant(parsed.cleanNote || parsed.rawNote, txType, rules, categories);
-    const singleTransfer = detectSingleSidedTransfer({ ...parsed, rawBody });
-
-    const newRecord = {
-      id: generateId('nrec'),
-      serverId,
-      provider: parsed.provider,
-      sourceApp: app || parsed.provider,
-      rawTitle: title,
-      rawBody,
-      dedupeHash,
-      walletId: parsed.walletId,
-      accountMask: parsed.accountMask || '',
-      direction: parsed.direction,
-      amount: parsed.amount,
-      balanceAfter: parsed.balanceAfter,
-      occurredAt: parsed.occurredAt,
-      rawNote: parsed.rawNote,
-      cleanNote: parsed.cleanNote,
-      suggestedCategoryId: cls.categoryId,
-      isSuggestedTransfer: singleTransfer.isSuggestedTransfer,
-      suggestedTargetWalletId: singleTransfer.suggestedTargetWalletId,
-      pairedRecordId: null,
-      parserUsed: parsed.parserUsed,
-      status: 'pending',
-      approvedTransactionId: null,
-      createdAt: new Date().toISOString(),
-    };
-
-    // Check for two-sided self-transfer pairing (+-5 min, same amount, opposite direction, different wallet)
-    const pair = findPairedTransferRecord(newRecord, existingRecords);
-    if (pair) {
-      newRecord.pairedRecordId = pair.id;
-      newRecord.isSuggestedTransfer = true;
-      newRecord.suggestedTargetWalletId = pair.walletId;
-
-      const updatedPair = {
-        ...pair,
-        pairedRecordId: newRecord.id,
-        isSuggestedTransfer: true,
-        suggestedTargetWalletId: newRecord.walletId,
+      const candidate = {
+        ...parsed,
+        serverId,
+        rawBody,
+        dedupKey: fp.dedupKey,
       };
-      await this.put('notification_records', updatedPair);
-    }
 
-    await this.put('notification_records', newRecord);
+      const duplicate = existingRecords.find(
+        (r) =>
+          r.dedupeHash === dedupeHash ||
+          (serverId && r.serverId === serverId) ||
+          isDuplicateRecordMatch(candidate, r)
+      );
+      if (duplicate) {
+        return { status: 'duplicate', record: duplicate, dedupKey: fp.dedupKey };
+      }
 
-    // Update wallet's latestBankBalance (Số dư) and account mask from real parsed alerts
-    if (parsed.balanceAfter !== null && parsed.balanceAfter !== undefined) {
-      const wallet = await this.getById('wallets', parsed.walletId);
-      if (wallet) {
-        const shouldUpdateBal =
-          !wallet.latestBankBalanceAt || newRecord.occurredAt >= wallet.latestBankBalanceAt;
-        const nextMask = wallet.accountMask || parsed.accountMask || '';
-        if (shouldUpdateBal || nextMask !== wallet.accountMask) {
-          await this.put('wallets', {
-            ...wallet,
-            accountMask: nextMask,
-            ...(shouldUpdateBal
-              ? {
-                  latestBankBalance: parsed.balanceAfter,
-                  latestBankBalanceAt: newRecord.occurredAt,
-                }
-              : {}),
-          });
+      const approvedDupTx = existingTransactions.find((tx) =>
+        isDuplicateAgainstApprovedTx(candidate, tx)
+      );
+      if (approvedDupTx) {
+        return { status: 'duplicate', transaction: approvedDupTx, dedupKey: fp.dedupKey };
+      }
+
+      // Auto-provision ONLY the matched bank/e-wallet if user hasn't created it yet
+      if (parsed.walletId) {
+        const existingWallet = await this.getById('wallets', parsed.walletId);
+        if (!existingWallet) {
+          const preset = DEFAULT_WALLETS.find((w) => w.id === parsed.walletId);
+          if (preset) {
+            await this.put('wallets', { ...preset });
+          }
+        } else if (existingWallet.isArchived) {
+          await this.put('wallets', { ...existingWallet, isArchived: false });
         }
       }
-    }
 
-    this.notify({ type: 'notification_ingested', record: newRecord });
-    return { status: 'created', record: newRecord, paired: Boolean(pair) };
+      const [rules, categories] = await Promise.all([
+        this.getAll('category_rules'),
+        this.getAll('categories'),
+      ]);
+
+      const txType = parsed.direction === 'in' ? 'income' : 'expense';
+      const cls = classifyTransactionInstant(parsed.cleanNote || parsed.rawNote, txType, rules, categories);
+      const singleTransfer = detectSingleSidedTransfer({ ...parsed, rawBody });
+
+      const newRecord = {
+        id: generateId('nrec'),
+        serverId,
+        provider: parsed.provider,
+        sourceApp: app || parsed.provider,
+        rawTitle: title,
+        rawBody,
+        dedupeHash,
+        dedupKey: fp.dedupKey,
+        walletId: parsed.walletId,
+        accountMask: parsed.accountMask || '',
+        direction: parsed.direction,
+        amount: parsed.amount,
+        balanceAfter: parsed.balanceAfter,
+        occurredAt: parsed.occurredAt,
+        rawNote: parsed.rawNote,
+        cleanNote: parsed.cleanNote,
+        suggestedCategoryId: cls.categoryId,
+        isSuggestedTransfer: singleTransfer.isSuggestedTransfer,
+        suggestedTargetWalletId: singleTransfer.suggestedTargetWalletId,
+        pairedRecordId: null,
+        parserUsed: parsed.parserUsed,
+        status: 'pending',
+        approvedTransactionId: null,
+        createdAt: new Date().toISOString(),
+      };
+
+      // Check for two-sided self-transfer pairing (+-5 min, same amount, opposite direction, different wallet)
+      const pair = findPairedTransferRecord(newRecord, existingRecords);
+      if (pair) {
+        newRecord.pairedRecordId = pair.id;
+        newRecord.isSuggestedTransfer = true;
+        newRecord.suggestedTargetWalletId = pair.walletId;
+
+        const updatedPair = {
+          ...pair,
+          pairedRecordId: newRecord.id,
+          isSuggestedTransfer: true,
+          suggestedTargetWalletId: newRecord.walletId,
+        };
+        await this.put('notification_records', updatedPair);
+      }
+
+      await this.put('notification_records', newRecord);
+
+      // Update wallet's latestBankBalance (Số dư) and account mask from real parsed alerts
+      if (parsed.balanceAfter !== null && parsed.balanceAfter !== undefined) {
+        const wallet = await this.getById('wallets', parsed.walletId);
+        if (wallet) {
+          const shouldUpdateBal =
+            !wallet.latestBankBalanceAt || newRecord.occurredAt >= wallet.latestBankBalanceAt;
+          const nextMask = wallet.accountMask || parsed.accountMask || '';
+          if (shouldUpdateBal || nextMask !== wallet.accountMask) {
+            await this.put('wallets', {
+              ...wallet,
+              accountMask: nextMask,
+              ...(shouldUpdateBal
+                ? {
+                    latestBankBalance: parsed.balanceAfter,
+                    latestBankBalanceAt: newRecord.occurredAt,
+                  }
+                : {}),
+            });
+          }
+        }
+      }
+
+      this.notify({ type: 'notification_ingested', record: newRecord });
+      return { status: 'created', record: newRecord, paired: Boolean(pair) };
+    } finally {
+      for (const k of lockKeys) {
+        this.inFlightDedupKeys.delete(k);
+      }
+    }
   }
 
   /**
@@ -554,6 +674,7 @@ export class LocalLedgerStore {
     const record = await this.getById('notification_records', recordId);
     if (!record || record.status === 'approved') return null;
 
+    const recordDedupKey = record.dedupKey || buildNotificationDedupFingerprint(record).dedupKey;
     const asTransfer = overrides.asTransfer !== undefined ? overrides.asTransfer : record.isSuggestedTransfer;
     const rawNote = record.rawNote || record.cleanNote || '';
     const rawBody = record.rawBody || '';
@@ -584,6 +705,8 @@ export class LocalLedgerStore {
         source: 'notification_approved',
         classificationState: 'none',
         notificationRecordId: record.id,
+        dedupKey: recordDedupKey,
+        balanceAfter: record.balanceAfter ?? null,
         createdAt: new Date().toISOString(),
       };
     } else {
@@ -607,6 +730,8 @@ export class LocalLedgerStore {
             ? 'user_confirmed'
             : 'auto_local',
         notificationRecordId: record.id,
+        dedupKey: recordDedupKey,
+        balanceAfter: record.balanceAfter ?? null,
         createdAt: new Date().toISOString(),
       };
 
@@ -618,6 +743,7 @@ export class LocalLedgerStore {
     await this.put('transactions', tx);
     await this.put('notification_records', {
       ...record,
+      dedupKey: recordDedupKey,
       status: 'approved',
       approvedTransactionId: tx.id,
     });
@@ -628,6 +754,7 @@ export class LocalLedgerStore {
       if (paired && paired.status === 'pending') {
         await this.put('notification_records', {
           ...paired,
+          dedupKey: paired.dedupKey || buildNotificationDedupFingerprint(paired).dedupKey,
           status: 'approved',
           approvedTransactionId: tx.id,
         });
@@ -658,7 +785,8 @@ export class LocalLedgerStore {
   async ignoreNotificationRecord(recordId) {
     const record = await this.getById('notification_records', recordId);
     if (!record) return null;
-    const next = await this.put('notification_records', { ...record, status: 'ignored' });
+    const dedupKey = record.dedupKey || buildNotificationDedupFingerprint(record).dedupKey;
+    const next = await this.put('notification_records', { ...record, dedupKey, status: 'ignored' });
     this.notify({ type: 'ignored', record: next });
     return next;
   }

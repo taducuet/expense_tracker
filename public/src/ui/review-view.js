@@ -1,6 +1,7 @@
 import { formatVnd } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { toDateKey } from '../lib/ledger/balances.js';
+import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
 import {
   cleanBankMemo,
   getQuickNoteTags,
@@ -60,7 +61,7 @@ export function renderReviewView(state) {
   const walletMap = new Map(snapshot.wallets.map((w) => [w.id, w]));
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
 
-  const pendingAll = snapshot.notificationRecords.filter((r) => r.status === 'pending');
+  const pendingAll = deduplicatePendingRecords(snapshot.notificationRecords);
   const approvedAll = snapshot.notificationRecords.filter((r) => r.status === 'approved');
   const ignoredAll = snapshot.notificationRecords.filter((r) => r.status === 'ignored');
 

@@ -16,7 +16,11 @@ import {
   triggerNativeTestAlert,
 } from './lib/native/android-bridge.js';
 import { toDateKey } from './lib/ledger/balances.js';
-import { parseBankNotification } from './lib/parsers/bank-notifications.js';
+import {
+  deduplicateNotificationBatch,
+  deduplicatePendingRecords,
+  parseBankNotification,
+} from './lib/parsers/bank-notifications.js';
 import { parseSmartText } from './lib/parsers/smart-text.js';
 import { renderAnalyticsView } from './ui/analytics-view.js';
 import { formatChartTooltipHtml } from './ui/charts.js';
@@ -584,7 +588,7 @@ function renderShell() {
 
   const viewState = effectiveState();
   const lang = viewState.snapshot.settings.language || 'vi';
-  const pendingCount = viewState.snapshot.notificationRecords.filter((r) => r.status === 'pending').length;
+  const pendingCount = deduplicatePendingRecords(viewState.snapshot.notificationRecords).length;
 
   applyThemeAndLang(viewState.snapshot.settings);
 
@@ -1322,13 +1326,15 @@ async function drainAndroidNotifications() {
   try {
     const items = consumeAndroidNotifications();
     if (items.length === 0) return 0;
+    const uniqueItems = deduplicateNotificationBatch(items);
     const createdRecords = [];
-    for (const item of items) {
+    for (const item of uniqueItems) {
       const res = await ledgerStore.ingestRawNotification({
         app: item.app || '',
         title: item.title || '',
         body: item.body || '',
         serverId: item.id || null,
+        receivedAt: item.receivedAt || null,
       });
       if (res.status === 'created' && res.record) {
         createdRecords.push(res.record);
@@ -1417,7 +1423,7 @@ async function notifyBalanceFluctuations(records) {
 async function triggerReminderNotification(isTest = false) {
   const snap = await ledgerStore.getSnapshot();
   const lang = snap.settings.language || 'vi';
-  const pendingCount = snap.notificationRecords.filter((r) => r.status === 'pending').length;
+  const pendingCount = deduplicatePendingRecords(snap.notificationRecords).length;
 
   const title = lang === 'vi' ? 'Sổ Thu Chi — Kiểm tra cuối ngày' : 'LedgerVND — Daily Check-in';
   const body =

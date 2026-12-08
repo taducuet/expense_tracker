@@ -73,7 +73,14 @@ export function cleanBankNote(rawNote) {
  * Example:
  * "TK 215xxx3578 tai BIDV -600,000VND vao 18:17 29/11/2026. So du:22,630VND. ND: MB-TKThe PSP2607511900000418_TA MINH DUC, tai MoMo. ND TA MINH DUC Chuyen tien -CT"
  */
-function parseBidv(text, appHint = '') {
+function resolveFallbackIso(fallbackIso) {
+  if (fallbackIso && Number.isFinite(Date.parse(String(fallbackIso)))) {
+    return String(fallbackIso);
+  }
+  return new Date().toISOString();
+}
+
+function parseBidv(text, appHint = '', fallbackIso = null) {
   const m = text.match(
     /TK\s+([\dxX*]+)\s+tai\s+BIDV\s+([+-])\s*([\d.,]+)\s*VND\s+(?:vao|vào|luc|lúc)\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\.?\s*(?:So\s*du|Số\s*dư|SD)\s*:?\s*([\d.,]+)\s*VND\.?\s*(?:(?:ND|Noi\s*dung|Nội\s*dung)\s*:?\s*(.+))?/is
   );
@@ -123,7 +130,7 @@ function parseBidv(text, appHint = '') {
     ? dtMatch[1]
       ? toVietnamIso(dtMatch[2], dtMatch[1])
       : toVietnamIso(dtMatch[3], dtMatch[4])
-    : new Date().toISOString();
+    : resolveFallbackIso(fallbackIso);
   const rawNote = (noteMatch?.[1] || '').trim();
 
   return {
@@ -176,7 +183,7 @@ function parseVcb(text, appHint = '') {
  * "TK 1903xxx8899\nSo tien GD: -85,000 VND\nSo du: 12,300,000 VND\nNoi dung: Highlands Coffee"
  * "TK 1903xxx8899 -85,000VND luc 03/12/2026 08:15. So du: 12,300,000VND. ND: Grab"
  */
-function parseTechcombank(text, appHint = '') {
+function parseTechcombank(text, appHint = '', fallbackIso = null) {
   const isTcb = /techcombank|tcb|so\s*tien\s*gd|\b190\d[\dxX*]+/i.test(`${appHint} ${text}`);
   if (!isTcb) return null;
 
@@ -185,7 +192,7 @@ function parseTechcombank(text, appHint = '') {
   );
   if (multiline) {
     const dtMatch = text.match(/(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s+(\d{1,2}:\d{2}(?::\d{2})?)/);
-    let occurredAt = new Date().toISOString();
+    let occurredAt = resolveFallbackIso(fallbackIso);
     if (dtMatch) {
       occurredAt = dtMatch[1]
         ? toVietnamIso(dtMatch[2], dtMatch[1])
@@ -214,7 +221,7 @@ function parseTechcombank(text, appHint = '') {
  * "Tài khoản Cake 098xxx123 vừa thay đổi -120.000 đ lúc 19:20 02/12/2026. Số dư khả dụng: 3.450.000 đ. Nội dung: ShopeePay"
  * "Bạn vừa nhận +45.200đ tiền lãi tháng vào tài khoản Cake. Số dư: 3.495.200đ"
  */
-function parseCake(text, appHint = '') {
+function parseCake(text, appHint = '', fallbackIso = null) {
   if (!/cake|vpbank/i.test(`${appHint} ${text}`)) return null;
   const amtMatch = text.match(/([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
   if (!amtMatch) return null;
@@ -229,7 +236,7 @@ function parseCake(text, appHint = '') {
     ? dtMatch[1]
       ? toVietnamIso(dtMatch[2], dtMatch[1])
       : toVietnamIso(dtMatch[3], dtMatch[4])
-    : new Date().toISOString();
+    : resolveFallbackIso(fallbackIso);
 
   return {
     provider: 'cake',
@@ -251,7 +258,7 @@ function parseCake(text, appHint = '') {
  * "Nạp tiền thành công +600.000đ vào Ví MoMo từ BIDV lúc 18:17 29/11/2026. Số dư ví: 1.250.000đ."
  * "Bạn đã thanh toán -35.000đ cho Highlands Coffee. Số dư: 1.215.000đ. Lời nhắn: Ca phe sua"
  */
-function parseMomo(text, appHint = '') {
+function parseMomo(text, appHint = '', fallbackIso = null) {
   if (!/momo|ví\s*momo/i.test(`${appHint} ${text}`)) return null;
   // Ignore BIDV messages that merely mention "tai MoMo"
   if (/tai\s+BIDV/i.test(text)) return null;
@@ -275,7 +282,7 @@ function parseMomo(text, appHint = '') {
     ? dtMatch[1]
       ? toVietnamIso(dtMatch[2], dtMatch[1])
       : toVietnamIso(dtMatch[3], dtMatch[4])
-    : new Date().toISOString();
+    : resolveFallbackIso(fallbackIso);
 
   return {
     provider: 'momo',
@@ -296,7 +303,7 @@ function parseMomo(text, appHint = '') {
  * Example:
  * "Viettel Money: TK 9704xxx -50,000 VND luc 14:10 03/12/2026. SD: 840,000 VND. ND: Nap dien thoai"
  */
-function parseViettelMoney(text, appHint = '') {
+function parseViettelMoney(text, appHint = '', fallbackIso = null) {
   if (!/viettel\s*money|viettelpay/i.test(`${appHint} ${text}`)) return null;
   const amtMatch = text.match(/([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
   if (!amtMatch) return null;
@@ -311,7 +318,7 @@ function parseViettelMoney(text, appHint = '') {
     ? dtMatch[1]
       ? toVietnamIso(dtMatch[2], dtMatch[1])
       : toVietnamIso(dtMatch[3], dtMatch[4])
-    : new Date().toISOString();
+    : resolveFallbackIso(fallbackIso);
 
   return {
     provider: 'viettel_money',
@@ -330,7 +337,7 @@ function parseViettelMoney(text, appHint = '') {
 /**
  * Generic fallback for any unrecognized Vietnamese bank/e-wallet fluctuation message.
  */
-function parseGenericVnBank(text, appHint = '') {
+function parseGenericVnBank(text, appHint = '', fallbackIso = null) {
   const amtMatch = text.match(/([+-])\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
   if (!amtMatch) return null;
   const balMatch = text.match(/(?:Số\s*dư(?:\s*(?:cuối|khả\s*dụng|ví))?|So\s*du(?:\s*(?:cuoi|kha\s*dung|vi))?|SD)\s*:?\s*([\d.,]+)\s*(?:VND|vnđ|đ)/i);
@@ -352,7 +359,7 @@ function parseGenericVnBank(text, appHint = '') {
     ? dtMatch[1]
       ? toVietnamIso(dtMatch[2], dtMatch[1])
       : toVietnamIso(dtMatch[3], dtMatch[4])
-    : new Date().toISOString();
+    : resolveFallbackIso(fallbackIso);
 
   return {
     provider,
@@ -368,23 +375,326 @@ function parseGenericVnBank(text, appHint = '') {
   };
 }
 
+export const DEDUP_FALLBACK_WINDOW_MS = 5 * 60 * 1000;
+
+const WALLET_TO_BANK_CODE = {
+  wallet_bidv: 'bidv',
+  wallet_vcb: 'vcb',
+  wallet_tcb: 'techcombank',
+  wallet_cake: 'cake',
+  wallet_momo: 'momo',
+  wallet_viettel: 'viettel_money',
+};
+
+export function normalizeDedupText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeDedupAccountId(accountMask) {
+  return String(accountMask || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9*]/g, '');
+}
+
+export function extractDateYyyyMmDd(isoString) {
+  const raw = String(isoString || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}.*[+-]\d{2}:?\d{2}$/.test(raw)) {
+    return raw.slice(0, 10);
+  }
+  const parsedMs = Date.parse(raw);
+  const baseMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+  return new Date(baseMs + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+export function parseTimestampMs(isoString) {
+  if (!isoString) return NaN;
+  const ms = Date.parse(String(isoString));
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function normalizeBankCode(parsed) {
+  const rawProvider = String(parsed?.provider || '').trim().toLowerCase();
+  if (rawProvider) {
+    if (rawProvider === 'viettel_money') return 'viettel_money';
+    return normalizeDedupText(rawProvider).replace(/\s+/g, '_') || 'generic';
+  }
+  const wid = String(parsed?.walletId || parsed?.wallet_id || '').trim();
+  if (WALLET_TO_BANK_CODE[wid]) return WALLET_TO_BANK_CODE[wid];
+  return normalizeDedupText(wid).replace(/\s+/g, '_') || 'generic';
+}
+
+function accountsCompatibleForCrossChannel(acctA, acctB) {
+  if (!acctA || !acctB) return true;
+  if (acctA === acctB) return true;
+  const digitsA = acctA.replace(/\D/g, '');
+  const digitsB = acctB.replace(/\D/g, '');
+  if (digitsA.length >= 4 && digitsB.length >= 4 && digitsA.slice(-4) === digitsB.slice(-4)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Build deterministic fingerprint for notification deduplication.
+ * Primary key (when postBalance is parsed): bankCode|accountId|signedAmount|postBalance|dateYYYYMMDD
+ * Fallback key (when postBalance is missing): bankCode|signedAmount|normalizedMemo(<=60)
+ */
+export function buildNotificationDedupFingerprint(parsed) {
+  const bankCode = normalizeBankCode(parsed);
+  const accountId = normalizeDedupAccountId(parsed?.accountMask || parsed?.accountId || parsed?.account_mask || '');
+  const absAmount = Math.abs(Math.round(Number(parsed?.amount) || 0));
+  const direction = parsed?.direction === 'in' || parsed?.type === 'income' ? 'in' : 'out';
+  const signedAmount = `${direction === 'in' ? '+' : '-'}${absAmount}`;
+
+  const rawBal = parsed?.balanceAfter ?? parsed?.balance_after;
+  const hasPostBalance =
+    rawBal !== null && rawBal !== undefined && rawBal !== '' && Number.isFinite(Number(rawBal));
+  const postBalance = hasPostBalance ? Math.round(Number(rawBal)) : null;
+
+  const dateYYYYMMDD = extractDateYyyyMmDd(
+    parsed?.occurredAt || parsed?.occurred_at || parsed?.createdAt || parsed?.created_at || parsed?.receivedAt
+  );
+
+  const rawMemo =
+    parsed?.cleanNote ||
+    parsed?.clean_note ||
+    parsed?.rawNote ||
+    parsed?.raw_note ||
+    parsed?.note ||
+    parsed?.rawBody ||
+    parsed?.raw_body ||
+    '';
+  const normalizedMemo = normalizeDedupText(rawMemo);
+
+  const primaryKey = hasPostBalance
+    ? `${bankCode}|${accountId || ''}|${signedAmount}|${postBalance}|${dateYYYYMMDD}`
+    : null;
+  const fallbackKey = `${bankCode}|${signedAmount}|${normalizedMemo.slice(0, 60)}`;
+  const dedupKey = hasPostBalance ? primaryKey : fallbackKey;
+  const crossAccountKey = hasPostBalance
+    ? `${bankCode}|*|${signedAmount}|${postBalance}|${dateYYYYMMDD}`
+    : null;
+
+  return {
+    dedupKey,
+    primaryKey,
+    fallbackKey,
+    crossAccountKey,
+    hasPostBalance,
+    bankCode,
+    accountId,
+    signedAmount,
+    postBalance,
+    dateYYYYMMDD,
+    normalizedMemo,
+  };
+}
+
+export function isDuplicateRecordMatch(candidate, existing, windowMs = DEDUP_FALLBACK_WINDOW_MS) {
+  if (!candidate || !existing) return false;
+  if (candidate.serverId && existing.serverId && candidate.serverId === existing.serverId) {
+    return true;
+  }
+
+  const fpA = buildNotificationDedupFingerprint(candidate);
+  const fpB = buildNotificationDedupFingerprint(existing);
+
+  if (fpA.hasPostBalance && fpB.hasPostBalance) {
+    if (fpA.dedupKey === fpB.dedupKey) return true;
+    if (
+      fpA.bankCode === fpB.bankCode &&
+      fpA.signedAmount === fpB.signedAmount &&
+      fpA.postBalance === fpB.postBalance &&
+      fpA.dateYYYYMMDD === fpB.dateYYYYMMDD
+    ) {
+      return accountsCompatibleForCrossChannel(fpA.accountId, fpB.accountId);
+    }
+    return false;
+  }
+
+  if (fpA.fallbackKey !== fpB.fallbackKey) return false;
+
+  const tA = parseTimestampMs(
+    candidate.occurredAt || candidate.occurred_at || candidate.createdAt || candidate.created_at || candidate.receivedAt
+  );
+  const tB = parseTimestampMs(
+    existing.occurredAt || existing.occurred_at || existing.createdAt || existing.created_at || existing.receivedAt
+  );
+  if (!Number.isFinite(tA) || !Number.isFinite(tB)) return false;
+  return Math.abs(tA - tB) <= windowMs;
+}
+
+export function isDuplicateAgainstApprovedTx(candidate, tx, windowMs = DEDUP_FALLBACK_WINDOW_MS) {
+  if (!candidate || !tx) return false;
+  const fpA = buildNotificationDedupFingerprint(candidate);
+  const tA = parseTimestampMs(candidate.occurredAt || candidate.createdAt || candidate.receivedAt);
+  const tTx = parseTimestampMs(tx.occurredAt || tx.occurred_at || tx.createdAt || tx.created_at);
+
+  const txKey = tx.dedupKey || tx.dedup_key;
+  if (txKey) {
+    if (fpA.hasPostBalance) {
+      if (txKey === fpA.dedupKey) return true;
+      const parts = String(txKey).split('|');
+      if (parts.length === 5) {
+        const [bankCode, accountId, signedAmount, postBalStr, dateYYYYMMDD] = parts;
+        if (
+          bankCode === fpA.bankCode &&
+          signedAmount === fpA.signedAmount &&
+          Number(postBalStr) === fpA.postBalance &&
+          dateYYYYMMDD === fpA.dateYYYYMMDD &&
+          accountsCompatibleForCrossChannel(fpA.accountId, accountId)
+        ) {
+          return true;
+        }
+      }
+    } else if (txKey === fpA.fallbackKey) {
+      if (Number.isFinite(tA) && Number.isFinite(tTx) && Math.abs(tA - tTx) <= windowMs) {
+        return true;
+      }
+    }
+  }
+
+  if (tx.source !== 'notification_approved') return false;
+
+  const txWalletId = tx.walletId || tx.wallet_id;
+  const txToWalletId = tx.toWalletId || tx.to_wallet_id;
+  const candWalletId = candidate.walletId || candidate.wallet_id;
+  const walletMatches =
+    candWalletId === txWalletId || (tx.type === 'transfer' && candWalletId === txToWalletId);
+  if (!walletMatches) return false;
+
+  const txDirection =
+    tx.type === 'income'
+      ? 'in'
+      : tx.type === 'expense'
+        ? 'out'
+        : candWalletId === txToWalletId
+          ? 'in'
+          : 'out';
+  const candDirection = candidate.direction === 'in' ? 'in' : 'out';
+  if (txDirection !== candDirection) return false;
+
+  const candAbs = Math.abs(Math.round(Number(candidate.amount) || 0));
+  const txAbs = Math.abs(Math.round(Number(tx.amount) || 0));
+  if (candAbs !== txAbs || candAbs === 0) return false;
+
+  const txBal = tx.balanceAfter ?? tx.balance_after;
+  if (fpA.hasPostBalance && txBal !== null && txBal !== undefined && txBal !== '' && Number.isFinite(Number(txBal))) {
+    return (
+      Math.round(Number(txBal)) === fpA.postBalance &&
+      extractDateYyyyMmDd(tx.occurredAt || tx.occurred_at) === fpA.dateYYYYMMDD
+    );
+  }
+
+  const txMemo = normalizeDedupText(tx.rawNote || tx.rawBody || tx.note || '');
+  if (
+    fpA.normalizedMemo &&
+    txMemo &&
+    fpA.normalizedMemo.slice(0, 60) === txMemo.slice(0, 60) &&
+    Number.isFinite(tA) &&
+    Number.isFinite(tTx) &&
+    Math.abs(tA - tTx) <= windowMs
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function deduplicatePendingRecords(records) {
+  if (!Array.isArray(records)) return [];
+  const pending = records.filter((r) => r && r.status === 'pending');
+  if (pending.length <= 1) return pending;
+
+  const chronological = [...pending].sort((a, b) => {
+    const ka = String(a.createdAt || a.occurredAt || a.id || '');
+    const kb = String(b.createdAt || b.occurredAt || b.id || '');
+    return ka.localeCompare(kb);
+  });
+
+  const kept = [];
+  const keptIds = new Set();
+  for (const rec of chronological) {
+    const dup = kept.some((existing) => isDuplicateRecordMatch(rec, existing));
+    if (!dup) {
+      kept.push(rec);
+      keptIds.add(rec.id);
+    }
+  }
+
+  return pending.filter((r) => keptIds.has(r.id));
+}
+
+export function deduplicateNotificationBatch(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const unique = [];
+  const seenParsed = [];
+  const seenUnparsed = new Set();
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const rawBody = String(item.body || '').trim();
+    if (!rawBody) continue;
+    const parsed = parseBankNotification({
+      app: item.app || '',
+      title: item.title || '',
+      body: rawBody,
+      receivedAt: item.receivedAt || null,
+    });
+    if (!parsed) {
+      const rawKey = item.id || item.serverId || item.dedupKey || `${item.app || ''}|${rawBody}`;
+      if (!seenUnparsed.has(rawKey)) {
+        seenUnparsed.add(rawKey);
+        unique.push(item);
+      }
+      continue;
+    }
+    const candidate = {
+      ...parsed,
+      serverId: item.id || item.serverId || null,
+      rawBody,
+    };
+    if (!seenParsed.some((existing) => isDuplicateRecordMatch(candidate, existing))) {
+      seenParsed.push(candidate);
+      unique.push(item);
+    }
+  }
+
+  return unique;
+}
+
 /**
  * Parse a single bank/e-wallet notification or SMS string.
- * @param {{ app?: string, title?: string, body: string }} input
+ * @param {{ app?: string, title?: string, body: string, receivedAt?: string | null }} input
  */
 export function parseBankNotification(input) {
   const body = typeof input === 'string' ? input : `${input.title ? input.title + ' ' : ''}${input.body || ''}`.trim();
   const appHint = typeof input === 'string' ? '' : (input.app || '');
+  const fallbackIso = typeof input === 'string' ? null : (input.receivedAt || null);
 
   if (!body) return null;
 
-  return (
-    parseBidv(body, appHint) ||
+  const parsed =
+    parseBidv(body, appHint, fallbackIso) ||
     parseVcb(body, appHint) ||
-    parseTechcombank(body, appHint) ||
-    parseCake(body, appHint) ||
-    parseMomo(body, appHint) ||
-    parseViettelMoney(body, appHint) ||
-    parseGenericVnBank(body, appHint)
-  );
+    parseTechcombank(body, appHint, fallbackIso) ||
+    parseCake(body, appHint, fallbackIso) ||
+    parseMomo(body, appHint, fallbackIso) ||
+    parseViettelMoney(body, appHint, fallbackIso) ||
+    parseGenericVnBank(body, appHint, fallbackIso);
+
+  if (!parsed) return null;
+  const fp = buildNotificationDedupFingerprint(parsed);
+  return {
+    ...parsed,
+    dedupKey: fp.dedupKey,
+  };
 }

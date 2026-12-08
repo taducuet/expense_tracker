@@ -24,11 +24,53 @@ class NativeNotificationStore(context: Context) {
             }
         }
 
+        val fp = BankAlertFilter.extractDedupFingerprint(
+            packageName = packageName,
+            appLabel = app,
+            title = title,
+            body = body,
+            receivedAtIso = receivedAt,
+        )
+        val fpsArr = parseJsonArray(prefs.getString(KEY_RECENT_FINGERPRINTS, "[]"))
+        for (i in 0 until fpsArr.length()) {
+            val obj = fpsArr.optJSONObject(i) ?: continue
+            val existingFp = BankAlertFilter.DedupFingerprint(
+                dedupKey = obj.optString("dedupKey"),
+                bankCode = obj.optString("bankCode"),
+                accountId = obj.optString("accountId"),
+                signedAmount = obj.optString("signedAmount"),
+                postBalance = if (obj.has("postBalance") && !obj.isNull("postBalance")) obj.optLong("postBalance") else null,
+                dateYYYYMMDD = obj.optString("dateYYYYMMDD"),
+                fallbackKey = obj.optString("fallbackKey"),
+                occurredAtMs = obj.optLong("occurredAtMs"),
+            )
+            if (BankAlertFilter.isDuplicateFingerprint(fp, existingFp)) {
+                return false
+            }
+        }
+
         hashesArr.put(dedupeHash)
         val trimmedHashes = JSONArray()
         val startHashIdx = maxOf(0, hashesArr.length() - MAX_HASHES)
         for (i in startHashIdx until hashesArr.length()) {
             trimmedHashes.put(hashesArr.optString(i))
+        }
+
+        val fpJson = JSONObject().apply {
+            put("dedupKey", fp.dedupKey)
+            put("bankCode", fp.bankCode)
+            put("accountId", fp.accountId)
+            put("signedAmount", fp.signedAmount)
+            put("postBalance", fp.postBalance ?: JSONObject.NULL)
+            put("dateYYYYMMDD", fp.dateYYYYMMDD)
+            put("fallbackKey", fp.fallbackKey)
+            put("occurredAtMs", fp.occurredAtMs)
+        }
+        fpsArr.put(fpJson)
+        val trimmedFps = JSONArray()
+        val startFpIdx = maxOf(0, fpsArr.length() - MAX_HASHES)
+        for (i in startFpIdx until fpsArr.length()) {
+            fpsArr.optJSONObject(i)?.let { trimmedFps.put(it) }
         }
 
         val item = JSONObject().apply {
@@ -38,6 +80,7 @@ class NativeNotificationStore(context: Context) {
             put("body", body)
             put("packageName", packageName)
             put("receivedAt", receivedAt)
+            put("dedupKey", fp.dedupKey)
         }
 
         val queueArr = parseJsonArray(prefs.getString(KEY_PENDING_QUEUE, "[]"))
@@ -50,6 +93,7 @@ class NativeNotificationStore(context: Context) {
 
         prefs.edit()
             .putString(KEY_RECENT_HASHES, trimmedHashes.toString())
+            .putString(KEY_RECENT_FINGERPRINTS, trimmedFps.toString())
             .putString(KEY_PENDING_QUEUE, trimmedQueue.toString())
             .apply()
         return true
@@ -90,6 +134,7 @@ class NativeNotificationStore(context: Context) {
         private const val PREFS_NAME = "iet_native_notifications"
         private const val KEY_PENDING_QUEUE = "pending_queue"
         private const val KEY_RECENT_HASHES = "recent_hashes"
+        private const val KEY_RECENT_FINGERPRINTS = "recent_fingerprints"
         private const val KEY_NOTIF_COUNTER = "notif_counter"
         private const val MAX_QUEUE = 200
         private const val MAX_HASHES = 200

@@ -1,5 +1,11 @@
 import { formatVnd, parseVndShorthand, evaluateCalcExpression } from '../src/lib/format/vnd.js';
-import { parseBankNotification } from '../src/lib/parsers/bank-notifications.js';
+import {
+  buildNotificationDedupFingerprint,
+  deduplicatePendingRecords,
+  extractDateYyyyMmDd,
+  isDuplicateRecordMatch,
+  parseBankNotification,
+} from '../src/lib/parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/parsers/transfer-matcher.js';
 import { parseSmartText } from '../src/lib/parsers/smart-text.js';
 import { classifyTransactionInstant, buildLearnedRule } from '../src/lib/classifier/auto-classify.js';
@@ -715,6 +721,172 @@ await test('Charts compute nice 1.25x Y-axis max and MTD cutoff stops current mo
   assertEqual(resolveMtdCutoffDay('2026-12', paceSample, refDate), 8);
   assertEqual(resolveMtdCutoffDay('2026-11', paceSample, refDate), 30);
   assertEqual(resolveMtdCutoffDay('2027-01', paceSample, refDate), 0);
+});
+
+// 17. Deterministic dedupKey fingerprint & multi-channel / 5-min fallback matching
+await test('Deterministic dedupKey fingerprint (primary postBalance, repeat purchase allowed, 5-min fallback, +07:00 date)', () => {
+  const bidvOtt = {
+    app: 'BIDV SmartBanking',
+    title: 'SmartBanking',
+    body: `Thời gian giao dịch: 08:30 08/12/2026
+Tài khoản thanh toán: 2152863578
+Số tiền GD: -40,000 VND
+Số dư cuối: 17,153,723 VND
+Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. Tạ Minh Đức chuyển khoản nhà!`,
+  };
+  const bidvSms = {
+    app: 'Messages',
+    title: 'BIDV',
+    body: 'TK 215xxx3578 tai BIDV -40,000VND vao 08:30 08/12/2026. So du: 17,153,723VND. ND: Ta Minh Duc chuyen khoan nha',
+  };
+  const pOtt = parseBankNotification(bidvOtt);
+  const pSms = parseBankNotification(bidvSms);
+  assert(pOtt && pSms, 'Both BIDV variants should parse');
+  assertEqual(pOtt.dedupKey, 'bidv|2152863578|-40000|17153723|2026-12-08');
+  assert(isDuplicateRecordMatch(pOtt, pSms), 'Same BIDV alert via OTT & SMS must match');
+
+  const secondPurchase = parseBankNotification({
+    app: 'BIDV SmartBanking',
+    body: `Thời gian giao dịch: 08:31 08/12/2026
+Tài khoản thanh toán: 2152863578
+Số tiền GD: -40,000 VND
+Số dư cuối: 17,113,723 VND
+Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. Ta Minh Duc chuyen khoan nha`,
+  });
+  assert(!isDuplicateRecordMatch(pOtt, secondPurchase), 'Repeat purchase with different postBalance must be allowed');
+
+  const noBal1 = parseBankNotification({
+    app: 'MoMo',
+    body: 'Bạn đã thanh toán -35.000đ cho Highlands Coffee',
+    receivedAt: '2026-12-08T01:30:00.000Z',
+  });
+  const noBal2Min = parseBankNotification({
+    app: 'MoMo',
+    body: 'Bạn đã thanh toán -35.000đ cho Highlands Coffee!',
+    receivedAt: '2026-12-08T01:32:00.000Z',
+  });
+  const noBal6Min = parseBankNotification({
+    app: 'MoMo',
+    body: 'Bạn đã thanh toán -35.000đ cho Highlands Coffee',
+    receivedAt: '2026-12-08T01:36:00.000Z',
+  });
+  const fpNoBal1 = buildNotificationDedupFingerprint(noBal1);
+  assertEqual(fpNoBal1.hasPostBalance, false);
+  assert(isDuplicateRecordMatch(noBal1, noBal2Min), 'Missing postBalance within 5 min must dedup');
+  assert(!isDuplicateRecordMatch(noBal1, noBal6Min), 'Missing postBalance outside 5 min must be allowed');
+
+  assertEqual(extractDateYyyyMmDd('2026-12-08T00:30:00+07:00'), '2026-12-08');
+  assertEqual(extractDateYyyyMmDd('2026-12-07T17:30:00.000Z'), '2026-12-08');
+});
+
+// 18. LocalLedgerStore multi-layer dedup (concurrent race, handled non-resurrection, init cleanup)
+await test('LocalLedgerStore multi-layer dedup (concurrent race, approved/dismissed non-resurrection, init cleanup)', async () => {
+  const dbName = `iet_test_dedup_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.addWallet({ presetId: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 17193723 });
+
+  const bidvOtt = {
+    app: 'BIDV SmartBanking',
+    title: 'SmartBanking',
+    body: `Thời gian giao dịch: 08:30 08/12/2026
+Tài khoản thanh toán: 2152863578
+Số tiền GD: -40,000 VND
+Số dư cuối: 17,153,723 VND
+Nội dung giao dịch: Ta Minh Duc chuyen khoan nha`,
+  };
+  const bidvSms = {
+    app: 'Messages',
+    title: 'BIDV',
+    body: 'TK 215xxx3578 tai BIDV -40,000VND vao 08:30 08/12/2026. So du: 17,153,723VND. ND: Ta Minh Duc chuyen khoan nha',
+  };
+
+  // Concurrent ingestion race
+  const [resA, resB] = await Promise.all([
+    store.ingestRawNotification(bidvOtt),
+    store.ingestRawNotification(bidvOtt),
+  ]);
+  assertEqual(resA.status, 'created');
+  assertEqual(resB.status, 'duplicate');
+  let snap = await store.getSnapshot();
+  assertEqual(snap.notificationRecords.filter((r) => r.status === 'pending').length, 1);
+
+  // Approve, then re-ingest via SMS variant -> must NOT resurrect
+  await store.approveNotificationRecord(resA.record.id, { categoryId: 'cat_food', note: 'ăn sáng' });
+  const afterApproveSms = await store.ingestRawNotification(bidvSms);
+  assertEqual(afterApproveSms.status, 'duplicate');
+  snap = await store.getSnapshot();
+  assertEqual(snap.notificationRecords.filter((r) => r.status === 'pending').length, 0);
+
+  // Genuine second purchase (-40,000, balance 17,113,723), dismiss, then retry -> must NOT resurrect
+  const secondBidv = {
+    app: 'BIDV SmartBanking',
+    body: `Thời gian giao dịch: 08:35 08/12/2026
+Tài khoản thanh toán: 2152863578
+Số tiền GD: -40,000 VND
+Số dư cuối: 17,113,723 VND
+Nội dung giao dịch: Cafe sang`,
+  };
+  const res2 = await store.ingestRawNotification(secondBidv);
+  assertEqual(res2.status, 'created');
+  await store.ignoreNotificationRecord(res2.record.id);
+  const retryIgnored = await store.ingestRawNotification(secondBidv);
+  assertEqual(retryIgnored.status, 'duplicate');
+
+  // Inject pre-existing legacy duplicate pending records WITHOUT dedupKey into IDB and test init cleanup
+  const legacyEarliest = {
+    id: 'nrec_legacy_1',
+    provider: 'bidv',
+    walletId: 'wallet_bidv',
+    accountMask: '2152863578',
+    direction: 'out',
+    amount: 25000,
+    balanceAfter: 17088723,
+    occurredAt: '2026-12-08T19:45:00.000+07:00',
+    rawNote: 'Tra sua',
+    cleanNote: 'Tra sua',
+    dedupeHash: 'legacy_hash_1',
+    status: 'pending',
+    createdAt: '2026-12-08T12:45:01.000Z',
+  };
+  const legacyTwin = {
+    id: 'nrec_legacy_2',
+    provider: 'bidv',
+    walletId: 'wallet_bidv',
+    accountMask: '215xxx3578',
+    direction: 'out',
+    amount: 25000,
+    balanceAfter: 17088723,
+    occurredAt: '2026-12-08T19:45:02.050+07:00',
+    rawNote: 'Tra sua',
+    cleanNote: 'Tra sua',
+    dedupeHash: 'legacy_hash_2',
+    status: 'pending',
+    createdAt: '2026-12-08T12:45:02.050Z',
+  };
+
+  assertEqual(deduplicatePendingRecords([legacyTwin, legacyEarliest]).length, 1);
+  assertEqual(deduplicatePendingRecords([legacyTwin, legacyEarliest])[0].id, 'nrec_legacy_1');
+
+  await new Promise((resolve, reject) => {
+    const tx = store.db.transaction('notification_records', 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.objectStore('notification_records').put(legacyEarliest);
+    tx.objectStore('notification_records').put(legacyTwin);
+  });
+  store.db?.close();
+
+  const freshStore = new LocalLedgerStore(dbName);
+  await freshStore.init();
+  snap = await freshStore.getSnapshot();
+  const remainingPending = snap.notificationRecords.filter((r) => r.status === 'pending');
+  assertEqual(remainingPending.length, 1);
+  assertEqual(remainingPending[0].id, 'nrec_legacy_1');
+  assertEqual(remainingPending[0].dedupKey, 'bidv|2152863578|-25000|17088723|2026-12-08');
+
+  freshStore.db?.close();
+  indexedDB.deleteDatabase(dbName);
 });
 
 const passed = results.filter((r) => r.ok).length;

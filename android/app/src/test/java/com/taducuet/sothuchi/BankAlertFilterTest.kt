@@ -111,4 +111,75 @@ class BankAlertFilterTest {
             ),
         )
     }
+
+    @Test
+    fun deduplicatesDuplicateBidvAlertsWhileAllowingRepeatPurchasesWithDifferentBalance() {
+        val bidvOtt = """
+            Thời gian giao dịch: 08:30 08/12/2026
+            Tài khoản thanh toán: 2152863578
+            Số tiền GD: -40,000 VND
+            Số dư cuối: 17,153,723 VND
+            Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. Ta Minh Duc chuyen khoan nha
+        """.trimIndent()
+        val bidvSms =
+            "TK 215xxx3578 tai BIDV -40,000VND vao 08:30 08/12/2026. So du: 17,153,723VND. ND: Ta Minh Duc chuyen khoan nha"
+
+        val fpOtt = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.vnpay.bidv",
+            appLabel = "SmartBanking",
+            title = "SmartBanking",
+            body = bidvOtt,
+            receivedAtIso = "2026-12-08T01:30:01Z",
+        )
+        val fpSms = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.samsung.android.messaging",
+            appLabel = "Tin nhắn",
+            title = "BIDV",
+            body = bidvSms,
+            receivedAtIso = "2026-12-08T01:30:02Z",
+        )
+
+        assertEquals("bidv|2152863578|-40000|17153723|2026-12-08", fpOtt.dedupKey)
+        assertTrue(BankAlertFilter.isDuplicateFingerprint(fpOtt, fpSms))
+
+        val secondPurchaseSameAmount = """
+            Thời gian giao dịch: 08:31 08/12/2026
+            Tài khoản thanh toán: 2152863578
+            Số tiền GD: -40,000 VND
+            Số dư cuối: 17,113,723 VND
+            Nội dung giao dịch: SMB-TkThe :9973267521, tai BFTVVNVX. Ta Minh Duc chuyen khoan nha
+        """.trimIndent()
+        val fpSecond = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.vnpay.bidv",
+            appLabel = "SmartBanking",
+            title = "SmartBanking",
+            body = secondPurchaseSameAmount,
+            receivedAtIso = "2026-12-08T01:31:00Z",
+        )
+        assertFalse(BankAlertFilter.isDuplicateFingerprint(fpOtt, fpSecond))
+
+        val fpNoBal1 = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.mservice.momotransfer",
+            appLabel = "MoMo",
+            title = "MoMo",
+            body = "Bạn đã thanh toán -35.000đ cho Highlands Coffee",
+            receivedAtIso = "2026-12-08T01:30:00Z",
+        )
+        val fpNoBal2Min = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.mservice.momotransfer",
+            appLabel = "MoMo",
+            title = "MoMo",
+            body = "Bạn đã thanh toán -35.000đ cho Highlands Coffee",
+            receivedAtIso = "2026-12-08T01:32:00Z",
+        )
+        val fpNoBal6Min = BankAlertFilter.extractDedupFingerprint(
+            packageName = "com.mservice.momotransfer",
+            appLabel = "MoMo",
+            title = "MoMo",
+            body = "Bạn đã thanh toán -35.000đ cho Highlands Coffee",
+            receivedAtIso = "2026-12-08T01:36:00Z",
+        )
+        assertTrue(BankAlertFilter.isDuplicateFingerprint(fpNoBal1, fpNoBal2Min))
+        assertFalse(BankAlertFilter.isDuplicateFingerprint(fpNoBal1, fpNoBal6Min))
+    }
 }

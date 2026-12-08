@@ -5,6 +5,7 @@
  * 2. Flushes `sync_outbox` mutations to Supabase REST API when configured & online.
  */
 
+import { deduplicateNotificationBatch } from '../parsers/bank-notifications.js';
 import { ledgerStore } from './idb-store.js';
 import { isAndroidApp } from '../native/android-bridge.js';
 
@@ -73,16 +74,19 @@ export async function pullServerNotifications() {
 
     const data = await res.json();
     const items = Array.isArray(data?.items) ? data.items : [];
+    const pendingItems = items.filter((item) => !item?.status || item.status === 'pending');
+    const uniqueItems = deduplicateNotificationBatch(pendingItems);
     const nextMode = data?.mode || 'memory';
     const nextCloudConfigured = Boolean(data?.cloudConfigured);
     const createdRecords = [];
 
-    for (const item of items) {
+    for (const item of uniqueItems) {
       const result = await ledgerStore.ingestRawNotification({
         app: item.app || '',
         title: item.title || '',
         body: item.body || '',
         serverId: item.id || null,
+        receivedAt: item.receivedAt || null,
       });
       if (result.status === 'created' && result.record) {
         createdRecords.push(result.record);
