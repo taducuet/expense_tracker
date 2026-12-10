@@ -22,17 +22,26 @@ import {
   deduplicatePendingRecords,
   parseBankNotification,
 } from './lib/parsers/bank-notifications.js';
-import { parseSmartText } from './lib/parsers/smart-text.js';
+import { parseSmartText, parseSmartTextMulti } from './lib/parsers/smart-text.js';
+import {
+  clearStoredGeminiApiKey,
+  compressImageForGemini,
+  hasGeminiApiKey,
+  parseSmartEntryWithGemini,
+  setStoredGeminiApiKey,
+  testGeminiConnection,
+} from './services/geminiSmartEntry.js';
 import { renderAnalyticsView } from './ui/analytics-view.js';
 import { formatChartTooltipHtml } from './ui/charts.js';
 import { parseCurrencyValue, resetCurrencyInputsInForm, syncCurrencyInputElement } from './ui/currency-input.js';
-import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort } from './ui/dom.js';
+import { escapeHtml, formatDateHeading, formatMonthLabel, formatTimeShort, parseLocalDateTimeParts, toLocalOffsetIso } from './ui/dom.js';
 import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/entity-icons.js';
 import { brandMark, icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
 import { renderPasteModal, renderReviewCatChipInner, renderReviewPickerSheet, renderReviewView } from './ui/review-view.js';
 import { renderDataActionSheet, renderSettingsView, renderTimePickerSheet } from './ui/settings-view.js';
+import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 import { learnCategorization, normalizeVietnamese, smartCategorize } from './utils/smartCategorizer.js';
 
@@ -97,6 +106,8 @@ const state = {
   pasteError: '',
   pendingDelete: null,
   selectedTxId: null,
+  txEditDraft: null,
+  subPicker: null,
   planTab: 'budgets',
   categoryFilterType: 'expense',
   showAddWallet: false,
@@ -130,6 +141,7 @@ const state = {
   dataActionError: '',
   timePicker: {
     open: false,
+    mode: 'reminder',
     hour: 21,
     minute: 0,
   },
@@ -146,6 +158,14 @@ const state = {
     note: '',
     overrideCategoryId: null,
     smartText: '',
+    smartItems: [],
+    smartLoading: false,
+    smartUsedAi: false,
+    smartError: '',
+    smartImageBase64: '',
+    smartImageMimeType: 'image/jpeg',
+    smartImagePreview: '',
+    smartEditingIdx: null,
   },
 };
 
@@ -158,7 +178,8 @@ function hasOpenWalletSheet() {
       state.editingCategoryId ||
       state.showBudgetSheet ||
       state.showRecurringSheet ||
-      state.reviewPicker
+      state.reviewPicker ||
+      state.subPicker
   );
 }
 
@@ -175,6 +196,7 @@ function resetWalletSheetFlags() {
   state.editingRecurringId = null;
   state.recurringSheetType = 'expense';
   state.reviewPicker = null;
+  state.subPicker = null;
 }
 
 function resetAnalyticsUiState() {
@@ -405,6 +427,7 @@ function ensureMount() {
   txDetailDialog.addEventListener('close', () => {
     if (state.selectedTxId) {
       state.selectedTxId = null;
+      state.txEditDraft = null;
       txDetailDialog.innerHTML = '';
       restoreOpenerFocus();
     }
@@ -653,6 +676,8 @@ function navigate(route, push = true) {
   state.monthMenuOpen = false;
   state.walletMenuId = null;
   state.reviewPicker = null;
+  state.subPicker = null;
+  state.txEditDraft = null;
   state.dataSheetMode = null;
   state.dataActionError = '';
   state.timePicker.open = false;
@@ -834,93 +859,37 @@ function renderTxDetailModal() {
     return;
   }
 
-  const viewState = effectiveState();
-  const tx = viewState.snapshot.transactions.find((item) => item.id === state.selectedTxId);
-  if (!tx) {
+  const html = renderTxDetailSheet(effectiveState());
+  if (!html) {
     closeTxDetail();
     return;
   }
 
-  const lang = viewState.snapshot.settings.language || 'vi';
-  const walletMap = new Map(viewState.snapshot.wallets.map((w) => [w.id, w]));
-  const catMap = new Map(viewState.snapshot.categories.map((c) => [c.id, c]));
-  const wallet = walletMap.get(tx.walletId);
-  const toWallet = tx.toWalletId ? walletMap.get(tx.toWalletId) : null;
-  const cat = catMap.get(tx.categoryId);
-  const isTransfer = tx.type === 'transfer';
-  const isIncome = tx.type === 'income';
-  const amtPrefix = isTransfer ? '' : isIncome ? '+' : '-';
-  const amtClass = isIncome ? 'text-income' : isTransfer ? 'text-transfer' : 'text-expense';
-  const catLabel = isTransfer
-    ? `${wallet?.name || ''} → ${toWallet?.name || ''}`
-    : cat
-      ? lang === 'vi'
-        ? cat.nameVi
-        : cat.nameEn
-      : t(lang, 'autoClassifiedHint');
-
   const wasOpen = txDetailDialog.open;
-  const detailIcon = isTransfer
-    ? renderTransferIcon(40)
-    : renderCategoryIcon(cat || { color: isIncome ? '#10B981' : '#64748B' }, 40);
-  txDetailDialog.innerHTML = `
-    <div class="sheet-body">
-      <div class="sheet-drag-handle" aria-hidden="true"></div>
-      <div class="card-header" style="margin-bottom:0;">
-        <div class="card-header-main">
-          <h2 id="tx-detail-title" class="card-title">${escapeHtml(t(lang, 'txDetailTitle'))}</h2>
-        </div>
-        <button type="button" class="icon-btn" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
-      </div>
+  const focusSaved = wasOpen ? captureFocusState(txDetailDialog) : null;
+  const prevBody = wasOpen ? txDetailDialog.querySelector('.sheet-body') : null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
 
-      <div class="calc-display" style="align-items:flex-start;gap:8px;">
-        <div style="display:flex;align-items:center;gap:12px;width:100%;">
-          ${detailIcon}
-          <div class="calc-value tabular ${amtClass}" style="text-align:left;">${amtPrefix}${escapeHtml(formatVnd(tx.amount, lang))}</div>
-        </div>
-        <div style="font-weight:600;font-size:0.9375rem;">${escapeHtml(tx.note || catLabel)}</div>
-        <div class="text-muted tabular" style="font-size:0.75rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span>${escapeHtml(formatDateHeading(toDateKey(tx.occurredAt), lang))} • ${escapeHtml(formatTimeShort(tx.occurredAt))}</span>
-          ${wallet ? `<span class="tx-wallet-mini">${renderWalletIcon(wallet, 15)}<span>${escapeHtml(wallet.name)}</span></span>` : ''}
-          ${toWallet ? `<span>→</span><span class="tx-wallet-mini">${renderWalletIcon(toWallet, 15)}<span>${escapeHtml(toWallet.name)}</span></span>` : ''}
-        </div>
-        ${
-          (tx.rawBody || tx.rawNote) && String(tx.rawBody || tx.rawNote).trim() !== String(tx.note || '').trim()
-            ? `<div class="tx-raw-note-box">
-                <div style="font-weight:600;margin-bottom:2px;">${escapeHtml(t(lang, 'reviewBankRawLabel'))}</div>
-                <div>${escapeHtml(tx.rawBody || tx.rawNote)}</div>
-              </div>`
-            : ''
-        }
-      </div>
+  txDetailDialog.innerHTML = html;
 
-      ${
-        !isTransfer
-          ? `<div>
-              <label class="field-label" for="detail-cat-select">${escapeHtml(t(lang, 'categoryLabel'))}</label>
-              <select id="detail-cat-select" class="select" data-action="change-tx-cat" data-tx-id="${escapeHtml(tx.id)}">
-                ${viewState.snapshot.categories
-                  .filter((c) => c.type === tx.type)
-                  .map(
-                    (c) => `<option value="${escapeHtml(c.id)}" ${c.id === tx.categoryId ? 'selected' : ''}>${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</option>`
-                  )
-                  .join('')}
-              </select>
-            </div>`
-          : ''
-      }
-
-      <button type="button" class="btn btn-danger-soft" data-action="delete-tx" data-tx-id="${escapeHtml(tx.id)}">
-        ${icon('trash', 16)}
-        <span>${escapeHtml(t(lang, 'deleteTransactionBtn'))}</span>
-      </button>
-    </div>
-  `;
+  const nextBody = txDetailDialog.querySelector('.sheet-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
 
   if (!wasOpen) {
+    cancelDialogClose(txDetailDialog);
     txDetailDialog.showModal();
-    const initial = txDetailDialog.querySelector('#detail-cat-select, [data-action="delete-tx"]');
+    const initial = txDetailDialog.querySelector('[data-initial-focus], [data-action="start-edit-tx"], [data-action="delete-tx"]');
     initial?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(txDetailDialog);
+    if (focusSaved && txDetailDialog.querySelector(focusSaved.selector)) {
+      restoreFocusState(txDetailDialog, focusSaved);
+    } else {
+      const editFocus = txDetailDialog.querySelector('[data-initial-focus]');
+      editFocus?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -1081,9 +1050,11 @@ function renderWalletSheet() {
     return;
   }
 
-  const html = state.reviewPicker
-    ? renderReviewPickerSheet(effectiveState())
-    : renderWalletActionSheet(effectiveState());
+  const html = state.subPicker
+    ? renderSubPickerSheet(effectiveState())
+    : state.reviewPicker
+      ? renderReviewPickerSheet(effectiveState())
+      : renderWalletActionSheet(effectiveState());
   if (!html) {
     resetWalletSheetFlags();
     if (walletSheetDialog.open) walletSheetDialog.close();
@@ -1115,9 +1086,14 @@ function renderWalletSheet() {
 }
 
 function closeWalletSheet() {
+  const wasSubPicker = Boolean(state.subPicker);
   resetWalletSheetFlags();
-  renderShell();
-  closeDialogWithMotion(walletSheetDialog, restoreOpenerFocus);
+  if (!wasSubPicker) {
+    renderShell();
+    closeDialogWithMotion(walletSheetDialog, restoreOpenerFocus);
+  } else {
+    closeDialogWithMotion(walletSheetDialog);
+  }
 }
 
 function resolveReviewContext(rec, overrideDraft = null) {
@@ -1402,15 +1378,21 @@ function renderTimePickerDialog() {
   }
 }
 
-function openTimePicker(openerEl = null) {
+function openTimePicker(openerEl = null, opts = {}) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
   cancelDialogClose(timePickerDialog);
-  if (openerEl) lastDialogOpener = openerEl;
-  const raw = String(state.snapshot?.settings?.dailyReminderTime || '21:00');
+  const mode = opts.mode === 'tx-edit' ? 'tx-edit' : 'reminder';
+  if (mode === 'reminder' && openerEl) lastDialogOpener = openerEl;
+  const raw = String(
+    opts.initialTime ||
+      (mode === 'tx-edit' ? state.txEditDraft?.timeHHmm : state.snapshot?.settings?.dailyReminderTime) ||
+      '21:00'
+  );
   const m = raw.match(/^(\d{1,2}):(\d{2})$/);
   const h = m ? Math.max(0, Math.min(23, Number(m[1]))) : 21;
   const min = m ? Math.max(0, Math.min(59, Number(m[2]))) : 0;
+  state.timePicker.mode = mode;
   state.timePicker.hour = h;
   state.timePicker.minute = min;
   state.timePicker.open = true;
@@ -1418,8 +1400,98 @@ function openTimePicker(openerEl = null) {
 }
 
 function closeTimePicker() {
+  const isTxEdit = state.timePicker.mode === 'tx-edit';
   state.timePicker.open = false;
-  closeDialogWithMotion(timePickerDialog, restoreOpenerFocus);
+  closeDialogWithMotion(timePickerDialog, isTxEdit ? null : restoreOpenerFocus);
+}
+
+let smartDebounceTimer = null;
+let smartAiReqSeq = 0;
+
+function resetQuickAddSmartState() {
+  if (smartDebounceTimer) clearTimeout(smartDebounceTimer);
+  smartDebounceTimer = null;
+  smartAiReqSeq += 1;
+  state.quickAdd.smartText = '';
+  state.quickAdd.smartItems = [];
+  state.quickAdd.smartLoading = false;
+  state.quickAdd.smartUsedAi = false;
+  state.quickAdd.smartError = '';
+  state.quickAdd.smartImageBase64 = '';
+  state.quickAdd.smartImageMimeType = 'image/jpeg';
+  state.quickAdd.smartImagePreview = '';
+  state.quickAdd.smartEditingIdx = null;
+}
+
+function patchQuickAddSmartDom() {
+  if (!state.snapshot || !quickAddDialog) return;
+  const previewState = renderSmartQuickAddPreview(effectiveState());
+  const previewEl = quickAddDialog.querySelector('[data-role="smart-preview"]');
+  const submitBtn = quickAddDialog.querySelector('[data-role="smart-submit"]');
+  const aiBtn = quickAddDialog.querySelector('[data-action="qa-smart-analyze-ai"]');
+  const lang = state.snapshot.settings?.language || 'vi';
+  if (previewEl) {
+    previewEl.innerHTML = previewState.html;
+    previewEl.classList.toggle(
+      'is-hidden',
+      !(previewState.hasAmount || state.quickAdd.smartLoading || state.quickAdd.smartError)
+    );
+  }
+  if (submitBtn) {
+    submitBtn.disabled = !previewState.hasAmount || Boolean(state.quickAdd.smartLoading);
+    const spanEl = submitBtn.querySelector('span');
+    if (spanEl) {
+      spanEl.textContent =
+        previewState.itemCount > 1
+          ? t(lang, 'smartSaveAllBtn', { count: previewState.itemCount })
+          : t(lang, 'saveTransaction');
+    }
+  }
+  if (aiBtn) {
+    const canAi = Boolean(String(state.quickAdd.smartText || '').trim() || state.quickAdd.smartImageBase64);
+    aiBtn.disabled = !canAi || Boolean(state.quickAdd.smartLoading);
+  }
+}
+
+async function triggerSmartAiParse({ explicit = false } = {}) {
+  if (!state.snapshot || !state.quickAdd.open) return;
+  const hasText = Boolean(String(state.quickAdd.smartText || '').trim());
+  const hasImg = Boolean(state.quickAdd.smartImageBase64);
+  if (!hasText && !hasImg) return;
+
+  const reqId = ++smartAiReqSeq;
+  state.quickAdd.smartLoading = true;
+  state.quickAdd.smartError = '';
+  patchQuickAddSmartDom();
+
+  const res = await parseSmartEntryWithGemini({
+    text: state.quickAdd.smartText,
+    imageBase64: hasImg ? state.quickAdd.smartImageBase64 : null,
+    imageMimeType: state.quickAdd.smartImageMimeType || 'image/jpeg',
+    wallets: state.snapshot.wallets,
+    categories: state.snapshot.categories,
+    rules: state.snapshot.rules,
+    defaultWalletId: state.quickAdd.walletId,
+    webhookSecret: state.snapshot.settings?.webhookSecret || '',
+  });
+
+  if (reqId !== smartAiReqSeq || !state.quickAdd.open) return;
+  state.quickAdd.smartLoading = false;
+  state.quickAdd.smartUsedAi = Boolean(res.usedAi);
+
+  if (res.items && res.items.length > 0) {
+    state.quickAdd.smartItems = res.items;
+    state.quickAdd.smartEditingIdx = null;
+    state.quickAdd.smartError = '';
+  } else if (explicit) {
+    const lang = state.snapshot?.settings?.language || 'vi';
+    state.quickAdd.smartError =
+      lang === 'vi'
+        ? 'Chưa nhận diện được giao dịch. Vui lòng nhập rõ số tiền (VD: phở 45k) hoặc kiểm tra Gemini API key.'
+        : 'Could not detect transactions. Enter an amount (e.g. lunch 45k) or check Gemini API key.';
+  }
+
+  renderQuickAddModal();
 }
 
 function openQuickAdd(openerEl = null) {
@@ -1438,6 +1510,9 @@ function openQuickAdd(openerEl = null) {
 
 function closeQuickAdd() {
   state.quickAdd.open = false;
+  if (smartDebounceTimer) clearTimeout(smartDebounceTimer);
+  smartDebounceTimer = null;
+  smartAiReqSeq += 1;
   closeDialogWithMotion(quickAddDialog, restoreOpenerFocus);
 }
 
@@ -1464,12 +1539,14 @@ function openTxDetail(txId, openerEl = null) {
   cancelDialogClose(txDetailDialog);
   if (openerEl) lastDialogOpener = openerEl;
   syncVisualViewport();
+  state.txEditDraft = null;
   state.selectedTxId = txId;
   renderTxDetailModal();
 }
 
 function closeTxDetail() {
   state.selectedTxId = null;
+  state.txEditDraft = null;
   closeDialogWithMotion(txDetailDialog, restoreOpenerFocus);
 }
 
@@ -1802,12 +1879,41 @@ document.addEventListener('click', async (e) => {
   const lang = state.snapshot?.settings?.language || 'vi';
 
   if (action === 'close-modals') {
+    const ownerDialog = actionEl.closest('dialog');
+    if (ownerDialog === timePickerDialog) {
+      closeTimePicker();
+      return;
+    }
+    if (ownerDialog === walletSheetDialog) {
+      closeWalletSheet();
+      return;
+    }
+    if (ownerDialog === dataSheetDialog) {
+      if (!state.dataActionBusy) closeDataSheet();
+      return;
+    }
+    if (ownerDialog === pasteDialog) {
+      closePasteModal();
+      return;
+    }
+    if (ownerDialog === txDetailDialog) {
+      closeTxDetail();
+      return;
+    }
+    if (ownerDialog === quickAddDialog) {
+      closeQuickAdd();
+      return;
+    }
+    if (ownerDialog === monthDialog) {
+      closeMonthMenu();
+      return;
+    }
+    if (state.timePicker.open) closeTimePicker();
+    if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.quickAdd.open) closeQuickAdd();
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
-    if (state.timePicker.open) closeTimePicker();
     if (state.monthMenuOpen) closeMonthMenu();
-    if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
     return;
   }
@@ -1865,6 +1971,173 @@ document.addEventListener('click', async (e) => {
     openQuickAdd(actionEl);
   } else if (action === 'open-tx-detail') {
     openTxDetail(actionEl.getAttribute('data-tx-id'), actionEl);
+  } else if (action === 'start-edit-tx') {
+    const txId = actionEl.getAttribute('data-tx-id') || state.selectedTxId;
+    const tx = state.snapshot?.transactions?.find((item) => item.id === txId);
+    if (tx) {
+      const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+      const hasToWallet = Boolean(tx.toWalletId && state.snapshot.wallets.some((w) => w.id === tx.toWalletId));
+      const initialType = tx.type === 'transfer' && !hasToWallet ? 'expense' : tx.type;
+      const dtParts = parseLocalDateTimeParts(tx.occurredAt);
+      const otherWallet = activeWallets.find((w) => w.id !== tx.walletId) || null;
+      const compatCats = state.snapshot.categories.filter((c) => c.type === (initialType === 'income' ? 'income' : 'expense'));
+      const validCat = compatCats.find((c) => c.id === tx.categoryId) || compatCats[0] || null;
+      state.txEditDraft = {
+        txId: tx.id,
+        type: initialType,
+        amountDigits: String(Math.round(Number(tx.amount) || 0)),
+        note: String(tx.note || ''),
+        categoryId: initialType === 'transfer' ? null : validCat?.id || null,
+        walletId: tx.walletId || activeWallets[0]?.id || null,
+        toWalletId: hasToWallet ? tx.toWalletId : otherWallet?.id || null,
+        dateKey: dtParts.dateKey,
+        timeHHmm: dtParts.timeHHmm,
+      };
+      renderTxDetailModal();
+    }
+  } else if (action === 'cancel-edit-tx') {
+    state.txEditDraft = null;
+    renderTxDetailModal();
+  } else if (action === 'tx-edit-type' && state.txEditDraft) {
+    const nextType = actionEl.getAttribute('data-type');
+    if (nextType === 'expense' || nextType === 'income' || nextType === 'transfer') {
+      state.txEditDraft.type = nextType;
+      if (nextType === 'transfer') {
+        const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+        if (!state.txEditDraft.toWalletId || state.txEditDraft.toWalletId === state.txEditDraft.walletId) {
+          state.txEditDraft.toWalletId = activeWallets.find((w) => w.id !== state.txEditDraft.walletId)?.id || null;
+        }
+      } else {
+        const compatCats = (state.snapshot?.categories || []).filter((c) => c.type === nextType);
+        if (!compatCats.some((c) => c.id === state.txEditDraft.categoryId)) {
+          const cls = classifyTransactionInstant(
+            state.txEditDraft.note,
+            nextType,
+            state.snapshot?.rules || [],
+            state.snapshot?.categories || []
+          );
+          state.txEditDraft.categoryId =
+            compatCats.find((c) => c.id === cls?.categoryId)?.id || compatCats[0]?.id || null;
+        }
+      }
+      renderTxDetailModal();
+    }
+  } else if (action === 'tx-edit-open-picker' && state.txEditDraft) {
+    const picker = actionEl.getAttribute('data-picker');
+    resetWalletSheetFlags();
+    state.subPicker = {
+      kind: picker === 'wallet' ? 'tx-edit-wallet' : picker === 'toWallet' ? 'tx-edit-toWallet' : 'tx-edit-cat',
+    };
+    renderWalletSheet();
+  } else if (action === 'tx-edit-open-date-picker' && state.txEditDraft) {
+    resetWalletSheetFlags();
+    state.subPicker = {
+      kind: 'tx-edit-date',
+      monthKey: String(state.txEditDraft.dateKey || currentIsoMonth()).slice(0, 7),
+    };
+    renderWalletSheet();
+  } else if (action === 'tx-edit-open-time-picker' && state.txEditDraft) {
+    openTimePicker(actionEl, { mode: 'tx-edit', initialTime: state.txEditDraft.timeHHmm || '09:00' });
+  } else if (action === 'pick-sub-tx-cat' && state.txEditDraft) {
+    state.txEditDraft.categoryId = actionEl.getAttribute('data-cat-id') || null;
+    closeWalletSheet();
+    renderTxDetailModal();
+  } else if (action === 'pick-sub-tx-wallet' && state.txEditDraft) {
+    const fieldName = actionEl.getAttribute('data-role-field') === 'toWalletId' ? 'toWalletId' : 'walletId';
+    const wId = actionEl.getAttribute('data-wallet-id');
+    if (wId) {
+      state.txEditDraft[fieldName] = wId;
+      if (fieldName === 'walletId' && state.txEditDraft.toWalletId === wId) {
+        const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+        state.txEditDraft.toWalletId = activeWallets.find((w) => w.id !== wId)?.id || null;
+      }
+    }
+    closeWalletSheet();
+    renderTxDetailModal();
+  } else if (action === 'pick-sub-tx-date' && state.txEditDraft) {
+    const dk = actionEl.getAttribute('data-date-key');
+    if (dk) state.txEditDraft.dateKey = dk;
+    closeWalletSheet();
+    renderTxDetailModal();
+  } else if (action === 'sub-date-prev-month' && state.subPicker?.kind === 'tx-edit-date') {
+    state.subPicker.monthKey = shiftMonth(state.subPicker.monthKey || currentIsoMonth(), -1);
+    renderWalletSheet();
+  } else if (action === 'sub-date-next-month' && state.subPicker?.kind === 'tx-edit-date') {
+    state.subPicker.monthKey = shiftMonth(state.subPicker.monthKey || currentIsoMonth(), 1);
+    renderWalletSheet();
+  } else if (action === 'qa-smart-pick-image') {
+    document.getElementById('qa-smart-image-input')?.click();
+  } else if (action === 'qa-smart-clear-image') {
+    state.quickAdd.smartImageBase64 = '';
+    state.quickAdd.smartImagePreview = '';
+    const fileInput = document.getElementById('qa-smart-image-input');
+    if (fileInput) fileInput.value = '';
+    if (state.quickAdd.smartText.trim()) {
+      state.quickAdd.smartItems = parseSmartTextMulti(state.quickAdd.smartText, {
+        wallets: state.snapshot.wallets,
+        categories: state.snapshot.categories,
+        rules: state.snapshot.rules,
+        defaultWalletId: state.quickAdd.walletId,
+      });
+    } else {
+      state.quickAdd.smartItems = [];
+    }
+    state.quickAdd.smartUsedAi = false;
+    renderQuickAddModal();
+  } else if (action === 'qa-smart-analyze-ai') {
+    await triggerSmartAiParse({ explicit: true });
+  } else if (action === 'qa-smart-remove-item') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    if (Array.isArray(state.quickAdd.smartItems) && idx >= 0 && idx < state.quickAdd.smartItems.length) {
+      state.quickAdd.smartItems.splice(idx, 1);
+      if (state.quickAdd.smartEditingIdx === idx) state.quickAdd.smartEditingIdx = null;
+      else if (state.quickAdd.smartEditingIdx > idx) state.quickAdd.smartEditingIdx -= 1;
+      renderQuickAddModal();
+    }
+  } else if (action === 'qa-smart-toggle-inline') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    state.quickAdd.smartEditingIdx = state.quickAdd.smartEditingIdx === idx ? null : idx;
+    renderQuickAddModal();
+  } else if (action === 'qa-smart-toggle-type') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    const item = state.quickAdd.smartItems?.[idx];
+    if (item) {
+      item.type = item.type === 'income' ? 'expense' : 'income';
+      const compat = (state.snapshot?.categories || []).filter((c) => c.type === item.type);
+      const cls = classifyTransactionInstant(item.note, item.type, state.snapshot?.rules || [], state.snapshot?.categories || []);
+      item.categoryId = compat.find((c) => c.id === cls?.categoryId)?.id || compat[0]?.id || null;
+      renderQuickAddModal();
+    }
+  } else if (action === 'qa-smart-open-cat') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    if (state.quickAdd.smartItems?.[idx]) {
+      resetWalletSheetFlags();
+      state.subPicker = { kind: 'smart-item-cat', idx };
+      renderWalletSheet();
+    }
+  } else if (action === 'qa-smart-open-wallet') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    if (state.quickAdd.smartItems?.[idx]) {
+      resetWalletSheetFlags();
+      state.subPicker = { kind: 'smart-item-wallet', idx };
+      renderWalletSheet();
+    }
+  } else if (action === 'pick-sub-smart-cat') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    const catId = actionEl.getAttribute('data-cat-id');
+    if (state.quickAdd.smartItems?.[idx] && catId) {
+      state.quickAdd.smartItems[idx].categoryId = catId;
+    }
+    closeWalletSheet();
+    renderQuickAddModal();
+  } else if (action === 'pick-sub-smart-wallet') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    const wId = actionEl.getAttribute('data-wallet-id');
+    if (state.quickAdd.smartItems?.[idx] && wId) {
+      state.quickAdd.smartItems[idx].walletId = wId;
+    }
+    closeWalletSheet();
+    renderQuickAddModal();
   } else if (action === 'qa-tab') {
     state.quickAdd.tab = actionEl.getAttribute('data-tab');
     renderQuickAddModal(true);
@@ -2312,11 +2585,32 @@ document.addEventListener('click', async (e) => {
     const h = Math.max(0, Math.min(23, Number(state.timePicker.hour) || 0));
     const min = Math.max(0, Math.min(59, Number(state.timePicker.minute) || 0));
     const hhmm = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-    const nextSettings = await ledgerStore.updateSettings({ dailyReminderTime: hhmm });
-    if (state.snapshot) state.snapshot.settings = nextSettings;
-    syncAndroidReminderState(state.snapshot, true);
-    closeTimePicker();
-    showToast(t(lang, 'reminderSetToast', { time: hhmm }));
+    if (state.timePicker.mode === 'tx-edit' && state.txEditDraft) {
+      state.txEditDraft.timeHHmm = hhmm;
+      closeTimePicker();
+      renderTxDetailModal();
+    } else {
+      const nextSettings = await ledgerStore.updateSettings({ dailyReminderTime: hhmm });
+      if (state.snapshot) state.snapshot.settings = nextSettings;
+      syncAndroidReminderState(state.snapshot, true);
+      closeTimePicker();
+      showToast(t(lang, 'reminderSetToast', { time: hhmm }));
+    }
+  } else if (action === 'test-gemini-key') {
+    const inputVal = document.getElementById('gemini-api-key-input')?.value?.trim() || null;
+    const res = await testGeminiConnection({
+      apiKey: inputVal,
+      webhookSecret: state.snapshot?.settings?.webhookSecret || '',
+    });
+    showToast(
+      res.ok
+        ? t(lang, 'geminiTestOkToast')
+        : t(lang, 'geminiTestFailToast', { error: res.error || 'Error' })
+    );
+  } else if (action === 'clear-gemini-key') {
+    clearStoredGeminiApiKey();
+    renderShell();
+    showToast(t(lang, 'geminiClearedToast'));
   } else if (action === 'enable-push') {
     if ('Notification' in window) {
       const perm = await Notification.requestPermission();
@@ -2364,6 +2658,10 @@ document.addEventListener('click', async (e) => {
         state.quickAdd.calcExpr = '';
         const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
         if (submitBtn) submitBtn.disabled = true;
+      } else if (inputEl.id === 'tx-edit-amount-input' && state.txEditDraft) {
+        state.txEditDraft.amountDigits = '';
+        const submitBtn = txDetailDialog?.querySelector('[data-role="tx-edit-submit"]');
+        if (submitBtn) submitBtn.disabled = true;
       }
       inputEl.focus({ preventScroll: true });
     }
@@ -2383,6 +2681,27 @@ document.addEventListener('click', async (e) => {
         const submitBtn = quickAddDialog?.querySelector('[data-role="manual-submit"]');
         if (submitBtn) {
           submitBtn.disabled = synced.numericValue <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
+        }
+      } else if (inputEl.id === 'tx-edit-amount-input' && state.txEditDraft) {
+        state.txEditDraft.amountDigits = synced.digits;
+        const submitBtn = txDetailDialog?.querySelector('[data-role="tx-edit-submit"]');
+        if (submitBtn) {
+          submitBtn.disabled =
+            synced.numericValue <= 0 ||
+            (state.txEditDraft.type === 'transfer' &&
+              (!state.txEditDraft.toWalletId || state.txEditDraft.toWalletId === state.txEditDraft.walletId));
+        }
+      } else if (inputEl.getAttribute('data-action') === 'qa-smart-edit-amt') {
+        const idx = Number(inputEl.getAttribute('data-idx'));
+        const item = state.quickAdd.smartItems?.[idx];
+        if (item && synced.numericValue > 0) {
+          item.amount = synced.numericValue;
+          const card = quickAddDialog?.querySelector(`.smart-item-card[data-smart-idx="${idx}"]`);
+          const amtBtn = card?.querySelector('.smart-item-amt-btn');
+          if (amtBtn) {
+            const sign = item.type === 'income' ? '+' : '-';
+            amtBtn.textContent = `${sign}${formatVnd(item.amount, lang)}`;
+          }
         }
       }
       inputEl.focus({ preventScroll: true });
@@ -2413,6 +2732,8 @@ document.addEventListener('click', async (e) => {
       }
       await ledgerStore.clearHistory({ resetWalletBalances: state.clearHistoryResetBalances });
       state.selectedTxId = null;
+      state.txEditDraft = null;
+      state.subPicker = null;
       state.selectedCalendarDate = null;
       resetAnalyticsUiState();
       state.expandedRawIds.clear();
@@ -2448,6 +2769,7 @@ document.addEventListener('click', async (e) => {
       state.pasteDraft = '';
       state.pasteError = '';
       state.selectedTxId = null;
+      state.txEditDraft = null;
       state.planTab = 'budgets';
       state.categoryFilterType = 'expense';
       resetWalletSheetFlags();
@@ -2470,6 +2792,14 @@ document.addEventListener('click', async (e) => {
         note: '',
         overrideCategoryId: null,
         smartText: '',
+        smartItems: [],
+        smartLoading: false,
+        smartUsedAi: false,
+        smartError: '',
+        smartImageBase64: '',
+        smartImageMimeType: 'image/jpeg',
+        smartImagePreview: '',
+        smartEditingIdx: null,
       };
       state.dataActionBusy = false;
       await refreshSnapshot();
@@ -2496,6 +2826,39 @@ document.addEventListener('input', (e) => {
       if (submitBtn) {
         submitBtn.disabled = synced.numericValue <= 0 || (state.quickAdd.type === 'transfer' && otherWallets.length === 0);
       }
+    } else if (action === 'tx-edit-amount' && state.txEditDraft) {
+      state.txEditDraft.amountDigits = synced.digits;
+      const submitBtn = txDetailDialog?.querySelector('[data-role="tx-edit-submit"]');
+      if (submitBtn) {
+        submitBtn.disabled =
+          synced.numericValue <= 0 ||
+          (state.txEditDraft.type === 'transfer' &&
+            (!state.txEditDraft.toWalletId || state.txEditDraft.toWalletId === state.txEditDraft.walletId));
+      }
+    } else if (action === 'qa-smart-edit-amt') {
+      const idx = Number(e.target.getAttribute('data-idx'));
+      const item = state.quickAdd.smartItems?.[idx];
+      if (item && synced.numericValue > 0) {
+        item.amount = synced.numericValue;
+        const card = quickAddDialog?.querySelector(`.smart-item-card[data-smart-idx="${idx}"]`);
+        const amtBtn = card?.querySelector('.smart-item-amt-btn');
+        if (amtBtn) {
+          const lang = state.snapshot?.settings?.language || 'vi';
+          const sign = item.type === 'income' ? '+' : '-';
+          amtBtn.textContent = `${sign}${formatVnd(item.amount, lang)}`;
+        }
+      }
+    }
+  } else if (action === 'tx-edit-note' && state.txEditDraft) {
+    state.txEditDraft.note = e.target.value;
+  } else if (action === 'qa-smart-edit-note') {
+    const idx = Number(e.target.getAttribute('data-idx'));
+    const item = state.quickAdd.smartItems?.[idx];
+    if (item) {
+      item.note = e.target.value;
+      const card = quickAddDialog?.querySelector(`.smart-item-card[data-smart-idx="${idx}"]`);
+      const noteBtn = card?.querySelector('.smart-item-note-btn');
+      if (noteBtn) noteBtn.textContent = e.target.value || item.note;
     }
   } else if (action === 'reset-confirm-input') {
     state.resetConfirmText = e.target.value;
@@ -2527,15 +2890,29 @@ document.addEventListener('input', (e) => {
     renderShell();
   } else if (action === 'qa-smart-input') {
     state.quickAdd.smartText = e.target.value;
-    if (state.snapshot && quickAddDialog) {
-      const previewState = renderSmartQuickAddPreview(effectiveState());
-      const previewEl = quickAddDialog.querySelector('[data-role="smart-preview"]');
-      const submitBtn = quickAddDialog.querySelector('[data-role="smart-submit"]');
-      if (previewEl) {
-        previewEl.innerHTML = previewState.html;
-        previewEl.classList.toggle('is-hidden', !previewState.hasAmount);
+    state.quickAdd.smartError = '';
+    state.quickAdd.smartEditingIdx = null;
+    state.quickAdd.smartUsedAi = false;
+    state.quickAdd.smartLoading = false;
+    if (smartDebounceTimer) clearTimeout(smartDebounceTimer);
+    smartAiReqSeq += 1;
+
+    if (state.snapshot) {
+      state.quickAdd.smartItems = parseSmartTextMulti(state.quickAdd.smartText, {
+        wallets: state.snapshot.wallets,
+        categories: state.snapshot.categories,
+        rules: state.snapshot.rules,
+        defaultWalletId: state.quickAdd.walletId,
+      });
+      patchQuickAddSmartDom();
+
+      if (hasGeminiApiKey() && state.quickAdd.smartText.trim().length >= 4) {
+        smartDebounceTimer = setTimeout(() => {
+          if (state.quickAdd.open && state.quickAdd.tab === 'smart') {
+            triggerSmartAiParse({ explicit: false });
+          }
+        }, 650);
       }
-      if (submitBtn) submitBtn.disabled = !previewState.hasAmount;
     }
   } else if (action === 'inline-cash-input') {
     state.inlineCashText = e.target.value;
@@ -2571,6 +2948,22 @@ document.addEventListener('change', async (e) => {
 
   if (action === 'toggle-clear-reset-balances') {
     state.clearHistoryResetBalances = Boolean(e.target.checked);
+  } else if (action === 'qa-smart-image-change') {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageForGemini(file, { maxWidth: 1024, quality: 0.7 });
+      state.quickAdd.smartImageBase64 = compressed.base64;
+      state.quickAdd.smartImageMimeType = compressed.mimeType;
+      state.quickAdd.smartImagePreview = compressed.previewDataUrl;
+      state.quickAdd.smartError = '';
+      renderQuickAddModal();
+      await triggerSmartAiParse({ explicit: true });
+    } catch (err) {
+      state.quickAdd.smartError = err?.message || 'Image error';
+      renderQuickAddModal();
+    }
+    return;
   } else if (action === 'toggle-recurring-active') {
     const ruleId = e.target.getAttribute('data-rule-id');
     if (ruleId) {
@@ -2645,21 +3038,47 @@ document.addEventListener('submit', async (e) => {
   if (formType === 'manual-quick-add') {
     await saveQuickAddCalc();
   } else if (formType === 'smart-quick-add') {
+    if (state.quickAdd.smartLoading) return;
     const raw = String(fd.get('smartText') || '');
-    const parsed = parseSmartText(raw, state.snapshot.wallets, state.quickAdd.walletId);
-    if (!parsed || !parsed.amount || !parsed.walletId) return;
-    const tx = await ledgerStore.addManualTransaction({
-      type: parsed.type,
-      amount: parsed.amount,
-      walletId: parsed.walletId,
-      note: parsed.cleanNote,
-      source: 'smart_text',
-    });
-    const cat = state.snapshot.categories.find((c) => c.id === tx.categoryId);
+    const items =
+      Array.isArray(state.quickAdd.smartItems) && state.quickAdd.smartItems.length > 0
+        ? state.quickAdd.smartItems
+        : parseSmartTextMulti(raw, {
+            wallets: state.snapshot.wallets,
+            categories: state.snapshot.categories,
+            rules: state.snapshot.rules,
+            defaultWalletId: state.quickAdd.walletId,
+          });
+    if (!items || items.length === 0) return;
+
+    let lastCatId = null;
+    let savedCount = 0;
+    for (const item of items) {
+      if (!item || !item.amount || item.amount <= 0) continue;
+      const tx = await ledgerStore.addManualTransaction({
+        type: item.type || 'expense',
+        amount: item.amount,
+        walletId: item.walletId || state.quickAdd.walletId,
+        toWalletId: item.type === 'transfer' ? item.toWalletId : null,
+        categoryId: item.categoryId || null,
+        note: item.note || '',
+        occurredAt: item.dateISO || null,
+        source: item.source === 'gemini' ? 'smart_ai' : 'smart_text',
+      });
+      lastCatId = tx?.categoryId || item.categoryId || null;
+      savedCount += 1;
+    }
+    if (savedCount === 0) return;
+
+    const cat = state.snapshot.categories.find((c) => c.id === lastCatId);
     const catLabel = cat ? (lang === 'vi' ? cat.nameVi : cat.nameEn) : '';
-    state.quickAdd.smartText = '';
+    resetQuickAddSmartState();
     closeQuickAdd();
-    showToast(t(lang, 'savedToast', { category: catLabel }));
+    showToast(
+      savedCount > 1
+        ? t(lang, 'smartSavedMultiToast', { count: savedCount })
+        : t(lang, 'savedToast', { category: catLabel })
+    );
   } else if (formType === 'inline-cash-add') {
     const raw = String(fd.get('smartText') || '');
     state.inlineCashText = raw;
@@ -2823,6 +3242,51 @@ document.addEventListener('submit', async (e) => {
       supabaseAnonKey: String(fd.get('supabaseAnonKey') || ''),
     });
     showToast(t(lang, 'settingsSavedToast'));
+  } else if (formType === 'save-gemini-key') {
+    const keyVal = String(fd.get('geminiApiKey') || '').trim();
+    if (keyVal) {
+      setStoredGeminiApiKey(keyVal);
+      showToast(t(lang, 'geminiSavedToast'));
+    } else {
+      clearStoredGeminiApiKey();
+      showToast(t(lang, 'geminiClearedToast'));
+    }
+    renderShell();
+  } else if (formType === 'edit-transaction') {
+    const draft = state.txEditDraft;
+    if (!draft) return;
+    const digits = String(draft.amountDigits || '').replace(/\D/g, '').slice(0, 12);
+    const amount = digits ? parseInt(digits, 10) : parseCurrencyValue(fd.get('amount'));
+    if (!amount || amount <= 0) {
+      form.querySelector('#tx-edit-amount-input')?.focus();
+      return;
+    }
+    if (draft.type === 'transfer' && (!draft.toWalletId || draft.toWalletId === draft.walletId)) {
+      showToast(t(lang, 'needTwoWalletsTransfer'));
+      return;
+    }
+    const [y, mo, da] = String(draft.dateKey || '').split('-').map(Number);
+    const [hh, mi] = String(draft.timeHHmm || '09:00').split(':').map(Number);
+    const occurredAt =
+      y && mo && da
+        ? toLocalOffsetIso(y, mo, da, Number.isFinite(hh) ? hh : 9, Number.isFinite(mi) ? mi : 0)
+        : undefined;
+
+    await ledgerStore.updateTransaction(draft.txId, {
+      type: draft.type,
+      amount,
+      walletId: draft.walletId,
+      toWalletId: draft.type === 'transfer' ? draft.toWalletId : null,
+      categoryId: draft.type === 'transfer' ? null : draft.categoryId,
+      note: draft.note,
+      occurredAt,
+    });
+    state.txEditDraft = null;
+    state.subPicker = null;
+    if (walletSheetDialog?.open) walletSheetDialog.close();
+    if (timePickerDialog?.open) timePickerDialog.close();
+    renderTxDetailModal();
+    showToast(t(lang, 'txUpdatedToast'));
   }
 });
 
@@ -2957,6 +3421,14 @@ window.__ingestSharedTextFromAndroid = (title, text) => {
 };
 
 window.__handleAndroidBack = () => {
+  if (state.timePicker.open) {
+    closeTimePicker();
+    return true;
+  }
+  if (hasOpenWalletSheet()) {
+    closeWalletSheet();
+    return true;
+  }
   if (state.quickAdd.open) {
     closeQuickAdd();
     return true;
@@ -2969,16 +3441,8 @@ window.__handleAndroidBack = () => {
     closeTxDetail();
     return true;
   }
-  if (hasOpenWalletSheet()) {
-    closeWalletSheet();
-    return true;
-  }
   if (state.dataSheetMode) {
     if (!state.dataActionBusy) closeDataSheet();
-    return true;
-  }
-  if (state.timePicker.open) {
-    closeTimePicker();
     return true;
   }
   if (state.monthMenuOpen) {

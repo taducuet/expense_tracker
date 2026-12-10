@@ -926,6 +926,84 @@ export class LocalLedgerStore {
     return { transaction: updated, learnedRule };
   }
 
+  async updateTransaction(txId, patch = {}) {
+    const tx = await this.getById('transactions', txId);
+    if (!tx) return null;
+
+    const cleanAmt = Math.round(Number(patch.amount ?? tx.amount) || 0);
+    if (cleanAmt <= 0) throw new Error('Amount must be > 0');
+
+    const [allWallets, rules, categories] = await Promise.all([
+      this.getAll('wallets'),
+      this.getAll('category_rules'),
+      this.getAll('categories'),
+    ]);
+
+    const activeWallets = allWallets.filter((w) => !w.isArchived);
+    const nextType =
+      patch.type === 'income' || patch.type === 'expense' || patch.type === 'transfer'
+        ? patch.type
+        : tx.type;
+
+    const candidateWalletId = patch.walletId ?? tx.walletId;
+    const nextWalletId =
+      candidateWalletId && allWallets.some((w) => w.id === candidateWalletId)
+        ? candidateWalletId
+        : activeWallets[0]?.id || tx.walletId;
+    if (!nextWalletId) throw new Error('Wallet required');
+
+    const nextNote = patch.note !== undefined ? String(patch.note).trim() : String(tx.note || '').trim();
+    const nextOccurredAt = patch.occurredAt || tx.occurredAt || new Date().toISOString();
+
+    let nextToWalletId = null;
+    let nextCategoryId = null;
+
+    if (nextType === 'transfer') {
+      const candidateTo = patch.toWalletId !== undefined ? patch.toWalletId : tx.toWalletId;
+      if (!candidateTo || candidateTo === nextWalletId || !allWallets.some((w) => w.id === candidateTo)) {
+        throw new Error('Target wallet required for transfer');
+      }
+      nextToWalletId = candidateTo;
+    } else {
+      const candidateCatId = patch.categoryId !== undefined ? patch.categoryId : tx.categoryId;
+      const validCat = categories.find((c) => c.id === candidateCatId && c.type === nextType);
+      if (validCat) {
+        nextCategoryId = validCat.id;
+      } else {
+        const cls = classifyTransactionInstant(nextNote, nextType, rules, categories);
+        nextCategoryId =
+          cls?.categoryId ||
+          categories.find((c) => c.type === nextType)?.id ||
+          null;
+      }
+    }
+
+    const updated = await this.put('transactions', {
+      ...tx,
+      type: nextType,
+      amount: cleanAmt,
+      walletId: nextWalletId,
+      toWalletId: nextType === 'transfer' ? nextToWalletId : null,
+      categoryId: nextType === 'transfer' ? null : nextCategoryId,
+      note: nextNote,
+      occurredAt: nextOccurredAt,
+      classificationState: nextType === 'transfer' ? 'none' : 'user_confirmed',
+    });
+
+    let learnedRule = null;
+    if (
+      nextType !== 'transfer' &&
+      nextNote &&
+      nextCategoryId &&
+      (nextCategoryId !== tx.categoryId || nextType !== tx.type)
+    ) {
+      learnedRule = await this.upsertLearnedRule(nextNote, nextCategoryId, nextType);
+    }
+
+    this.notify({ type: 'transaction_updated', transaction: updated, learnedRule });
+    return updated;
+  }
+
   async deleteTransaction(txId) {
     await this.remove('transactions', txId);
     this.notify({ type: 'transaction_deleted', txId });

@@ -7,7 +7,13 @@ import {
   parseBankNotification,
 } from '../src/lib/parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/parsers/transfer-matcher.js';
-import { parseSmartText } from '../src/lib/parsers/smart-text.js';
+import { parseSmartText, parseSmartTextMulti } from '../src/lib/parsers/smart-text.js';
+import {
+  clearStoredGeminiApiKey,
+  getStoredGeminiApiKey,
+  parseSmartEntryWithGemini,
+  setStoredGeminiApiKey,
+} from '../src/services/geminiSmartEntry.js';
 import { classifyTransactionInstant, buildLearnedRule } from '../src/lib/classifier/auto-classify.js';
 import {
   buildDailyReminderSnapshot,
@@ -1082,6 +1088,178 @@ await test('buildDailyReminderSnapshot aggregates local-day spend/income, active
   assertEqual(out.wallets[1].name, 'Tiền mặt');
   assertEqual(out.wallets[1].balance, 600_000);
   assertEqual(out.totalBalance, 14_075_000);
+});
+
+await test('updateTransaction reconciles wallet balances and preserves raw bank SMS metadata', async () => {
+  const dbName = `iet_test_edit_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.resetAllData();
+
+  const wBidv = await store.addWallet({ name: 'BIDV', type: 'bank', openingBalance: 1_000_000 });
+  const wMomo = await store.addWallet({ name: 'MoMo', type: 'ewallet', openingBalance: 200_000 });
+
+  await store.put('transactions', {
+    id: 'tx_bank_1',
+    type: 'transfer',
+    amount: 300_000,
+    walletId: wBidv.id,
+    toWalletId: wMomo.id,
+    categoryId: null,
+    note: 'Chuyển nhầm',
+    rawNote: 'RAW_BANK_SMS_NOTE',
+    rawBody: 'Thời gian giao dịch: 07:15 10/12/2026 Số tiền GD: -300,000 VND',
+    occurredAt: '2026-12-10T07:15:00+07:00',
+    source: 'notification_approved',
+    dedupKey: 'bidv|215| -300000',
+    notificationRecordId: 'rec_1',
+    createdAt: '2026-12-10T07:15:05Z',
+  });
+
+  // Convert from transfer(300k BIDV->MoMo) to expense(125k MoMo, Ăn uống)
+  const updated = await store.updateTransaction('tx_bank_1', {
+    type: 'expense',
+    amount: 125_000,
+    walletId: wMomo.id,
+    categoryId: 'cat_food',
+    note: 'Ăn sáng',
+    occurredAt: '2026-12-10T08:00:00+07:00',
+  });
+
+  assertEqual(updated.type, 'expense');
+  assertEqual(updated.amount, 125_000);
+  assertEqual(updated.toWalletId, null);
+  assertEqual(updated.rawBody, 'Thời gian giao dịch: 07:15 10/12/2026 Số tiền GD: -300,000 VND');
+  assertEqual(updated.rawNote, 'RAW_BANK_SMS_NOTE');
+  assertEqual(updated.dedupKey, 'bidv|215| -300000');
+
+  const snap = await store.getSnapshot();
+  const sums = computeWalletSummaries(snap.wallets, snap.transactions, snap.notificationRecords);
+  const bidvSum = sums.find((w) => w.id === wBidv.id);
+  const momoSum = sums.find((w) => w.id === wMomo.id);
+  assertEqual(bidvSum.approvedBalance, 1_000_000); // Reverted old transfer cleanly
+  assertEqual(momoSum.approvedBalance, 75_000); // 200k initial + 0 transfer - 125k expense
+
+  store.db?.close();
+  indexedDB.deleteDatabase(dbName);
+});
+
+await test('parseVndShorthand and parseSmartTextMulti handle slang, split math, relative dates & multi-tx', () => {
+  assertEqual(parseVndShorthand('2lit'), 200_000);
+  assertEqual(parseVndShorthand('5xi'), 500_000);
+
+  const wallets = [
+    { id: 'w_bidv', name: 'BIDV', type: 'bank', isArchived: false },
+    { id: 'w_cash', name: 'Tiền mặt', type: 'cash', isArchived: false },
+  ];
+  const nowDate = new Date(2026, 11, 10, 14, 0, 0);
+
+  const multi = parseSmartTextMulti('sáng ăn phở 45k, cafe 30k bidv', {
+    wallets,
+    categories: DEFAULT_CATEGORIES,
+    rules: DEFAULT_CATEGORY_RULES,
+    defaultWalletId: 'w_cash',
+    nowDate,
+  });
+  assertEqual(multi.length, 2);
+  assertEqual(multi[0].amount, 45_000);
+  assertEqual(multi[0].categoryId, 'cat_food');
+  assertEqual(multi[0].walletId, 'w_bidv');
+  assertEqual(multi[1].amount, 30_000);
+  assertEqual(multi[1].walletId, 'w_bidv');
+
+  const split = parseSmartTextMulti('hôm qua ăn lẩu chia 4 người 1tr2', {
+    wallets,
+    categories: DEFAULT_CATEGORIES,
+    rules: DEFAULT_CATEGORY_RULES,
+    defaultWalletId: 'w_cash',
+    nowDate,
+  });
+  assertEqual(split.length, 1);
+  assertEqual(split[0].amount, 300_000);
+  assertEqual(split[0].dateISO.slice(0, 10), '2026-12-09');
+});
+
+await test('parseSmartEntryWithGemini validates AI JSON strictly and falls back on timeout', async () => {
+  clearStoredGeminiApiKey();
+  setStoredGeminiApiKey('test-key-xyz');
+  assertEqual(getStoredGeminiApiKey(), 'test-key-xyz');
+
+  const wallets = [{ id: 'w_bidv', name: 'BIDV', type: 'bank', isArchived: false }];
+  const nowDate = new Date(2026, 11, 10, 10, 0, 0);
+
+  // Mock Gemini returning 2 items, one with hallucinated walletId/categoryId that must be sanitized
+  const aiRes = await parseSmartEntryWithGemini({
+    text: 'sáng ăn phở 45k, cafe 30k',
+    wallets,
+    categories: DEFAULT_CATEGORIES,
+    rules: DEFAULT_CATEGORY_RULES,
+    defaultWalletId: 'w_bidv',
+    nowDate,
+    fetchFn: async () => ({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    items: [
+                      {
+                        type: 'expense',
+                        amount: 45000,
+                        note: 'Ăn phở sáng',
+                        categoryId: 'cat_food',
+                        walletId: 'w_bidv',
+                        dateISO: '2026-12-10T07:30:00+07:00',
+                        confidence: 0.96,
+                      },
+                      {
+                        type: 'expense',
+                        amount: 30000,
+                        note: 'Cafe sáng',
+                        categoryId: 'nonexistent_cat',
+                        walletId: 'nonexistent_wallet',
+                        dateISO: '2026-12-10T08:00:00+07:00',
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    }),
+  });
+
+  assertEqual(aiRes.usedAi, true);
+  assertEqual(aiRes.items.length, 2);
+  assertEqual(aiRes.items[1].walletId, 'w_bidv');
+  assertEqual(aiRes.items[1].categoryId, 'cat_food'); // Classified locally from 'Cafe sáng'
+
+  // Simulate timeout / network abort -> automatic local fallback
+  const fallbackRes = await parseSmartEntryWithGemini({
+    text: 'ăn bún bò 55k',
+    wallets,
+    categories: DEFAULT_CATEGORIES,
+    rules: DEFAULT_CATEGORY_RULES,
+    defaultWalletId: 'w_bidv',
+    nowDate,
+    timeoutMs: 500,
+    fetchFn: async () => {
+      const e = new Error('Aborted');
+      e.name = 'AbortError';
+      throw e;
+    },
+  });
+
+  assertEqual(fallbackRes.usedAi, false);
+  assertEqual(fallbackRes.fallback, true);
+  assertEqual(fallbackRes.items.length, 1);
+  assertEqual(fallbackRes.items[0].amount, 55_000);
+  clearStoredGeminiApiKey();
 });
 
 const passed = results.filter((r) => r.ok).length;

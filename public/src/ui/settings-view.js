@@ -1,4 +1,5 @@
 import { t } from '../lib/i18n/dictionaries.js';
+import { getStoredGeminiApiKey, hasGeminiApiKey } from '../services/geminiSmartEntry.js';
 import { escapeHtml } from './dom.js';
 import { icon } from './icons.js';
 
@@ -281,6 +282,40 @@ export function renderSettingsView(state) {
         </form>
       </section>
     </div>
+
+    <section class="card" data-role="gemini-ai-card">
+      <div class="card-header" style="margin-bottom:6px;flex-wrap:nowrap;gap:8px;">
+        <div class="card-header-main">
+          <h2 class="card-title">${escapeHtml(t(lang, 'geminiSectionTitle'))}</h2>
+        </div>
+        <span class="badge ${hasGeminiApiKey() ? 'badge-income' : 'badge-muted'}" style="white-space:nowrap;flex-shrink:0;" data-role="gemini-status-badge">
+          ${icon('sparkles', 12)}
+          <span>${escapeHtml(t(lang, hasGeminiApiKey() ? 'geminiConnectedBadge' : 'geminiNotConfiguredBadge'))}</span>
+        </span>
+      </div>
+      <p class="text-muted" style="margin:0 0 10px;font-size:0.8125rem;">${escapeHtml(t(lang, 'geminiKeyHint'))}</p>
+      <form data-form="save-gemini-key" class="gemini-ai-form">
+        <input
+          id="gemini-api-key-input"
+          class="input"
+          type="password"
+          name="geminiApiKey"
+          autocomplete="off"
+          spellcheck="false"
+          value="${escapeHtml(getStoredGeminiApiKey())}"
+          placeholder="${escapeHtml(t(lang, 'geminiKeyPlaceholder'))}"
+        />
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="submit" class="btn btn-primary btn-sm" data-action="save-gemini-key">${escapeHtml(t(lang, 'save'))}</button>
+          <button type="button" class="btn btn-tinted btn-sm" data-action="test-gemini-key">${escapeHtml(t(lang, 'geminiTestBtn'))}</button>
+          ${
+            hasGeminiApiKey()
+              ? `<button type="button" class="btn btn-danger-soft btn-sm" data-action="clear-gemini-key">${escapeHtml(t(lang, 'geminiClearBtn'))}</button>`
+              : ''
+          }
+        </div>
+      </form>
+    </section>
 
     <section class="card card-danger" data-role="data-management-card">
       <div class="card-header" style="margin-bottom:6px;">

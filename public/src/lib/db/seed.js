@@ -131,6 +131,7 @@ export const DEFAULT_CATEGORIES = [
 const SEED_KEYWORDS = [
   // Food & Drink
   ['ca phe', 'cat_food', 'expense'],
+  ['cafe', 'cat_food', 'expense'],
   ['cf', 'cat_food', 'expense'],
   ['coffee', 'cat_food', 'expense'],
   ['highlands', 'cat_food', 'expense'],

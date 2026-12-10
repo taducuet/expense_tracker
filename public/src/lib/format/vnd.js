@@ -125,8 +125,8 @@ export function parseVndShorthand(raw) {
     }
   }
 
-  // Pattern: decimal/integer with suffix: 1.5tr, 1,5tr, 35k, 500n, 2m
-  const unitMatch = s.match(/^(\d+(?:[.,]\d+)?)(tr|trieu|triệu|m|cu|củ|k|ng|n)$/);
+  // Pattern: decimal/integer with suffix: 1.5tr, 1,5tr, 35k, 500n, 2m, 2lit, 5xi
+  const unitMatch = s.match(/^(\d+(?:[.,]\d+)?)(tr|trieu|triệu|m|cu|củ|lit|lít|xi|xị|k|ng|n)$/);
   if (unitMatch) {
     const num = parseFloat(unitMatch[1].replace(',', '.'));
     if (Number.isNaN(num)) return null;
@@ -134,7 +134,9 @@ export function parseVndShorthand(raw) {
     const mult =
       unit === 'k' || unit === 'ng' || unit === 'n'
         ? 1_000
-        : 1_000_000;
+        : unit === 'lit' || unit === 'lít' || unit === 'xi' || unit === 'xị'
+          ? 100_000
+          : 1_000_000;
     return Math.round(num * mult);
   }
 
