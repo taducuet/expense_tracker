@@ -7,6 +7,11 @@ import {
   parseBankNotification,
 } from '../src/lib/parsers/bank-notifications.js';
 import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/parsers/transfer-matcher.js';
+import {
+  buildSplitTransactionsPayload,
+  formatSplitItemNote,
+  parseItemizedNote,
+} from '../src/lib/parsers/itemized-note.js';
 import { parseSmartText, parseSmartTextMulti } from '../src/lib/parsers/smart-text.js';
 import {
   clearStoredGeminiApiKey,
@@ -1260,6 +1265,184 @@ await test('parseSmartEntryWithGemini validates AI JSON strictly and falls back 
   assertEqual(fallbackRes.items.length, 1);
   assertEqual(fallbackRes.items[0].amount, 55_000);
   clearStoredGeminiApiKey();
+});
+
+await test('parseItemizedNote detects shared prefix, VN shorthands, and maps items to distinct categories', async () => {
+  clearLearnedKeywords();
+  const res = parseItemizedNote('Siêu thị: gillet 35k, dầu gội: 165k, trứng gà 48k', 248_000, {
+    type: 'expense',
+    categories: DEFAULT_CATEGORIES,
+    idbRules: DEFAULT_CATEGORY_RULES,
+  });
+
+  assertEqual(res.detected, true);
+  assertEqual(res.prefix, 'Siêu thị');
+  assertEqual(res.items.length, 3);
+  assertEqual(res.sum, 248_000);
+  assertEqual(res.remaining, 0);
+  assertEqual(res.isExact, true);
+  assertEqual(res.items[0].label, 'Gillet');
+  assertEqual(res.items[0].amount, 35_000);
+  assertEqual(res.items[0].categoryId, 'cat_shopping');
+  assertEqual(res.items[1].label, 'Dầu gội');
+  assertEqual(res.items[1].amount, 165_000);
+  assertEqual(res.items[1].categoryId, 'cat_shopping');
+  assertEqual(res.items[2].label, 'Trứng gà');
+  assertEqual(res.items[2].amount, 48_000);
+  assertEqual(res.items[2].categoryId, 'cat_food');
+
+  // Under-allocated single priced item under prefix
+  const under = parseItemizedNote('Siêu thị: trứng gà 48k', 248_000, {
+    type: 'expense',
+    categories: DEFAULT_CATEGORIES,
+  });
+  assertEqual(under.detected, false);
+  assertEqual(under.prefix, 'Siêu thị');
+  assertEqual(under.items.length, 1);
+  assertEqual(under.remaining, 200_000);
+  assertEqual(under.items[0].categoryId, 'cat_food');
+
+  // Supports semicolon/newline/+ separators & plain numbers while NOT stripping item-level colons as prefix
+  const alt = parseItemizedNote('dầu gội: 165000 + 2 trứng gà 48.000đ; rau 35k', 248_000, {
+    type: 'expense',
+    categories: DEFAULT_CATEGORIES,
+  });
+  assertEqual(alt.detected, true);
+  assertEqual(alt.prefix, '');
+  assertEqual(alt.items.length, 3);
+  assertEqual(alt.items[0].label, 'Dầu gội');
+  assertEqual(alt.items[0].amount, 165_000);
+  assertEqual(alt.items[1].amount, 48_000);
+  assertEqual(alt.items[2].amount, 35_000);
+  assertEqual(alt.items[2].categoryId, 'cat_food');
+  assertEqual(alt.isExact, true);
+});
+
+await test('buildSplitTransactionsPayload supports unmerged rows and mergeSameCategory grouping', async () => {
+  const rows = [
+    { label: 'Gillet', amount: 35_000, categoryId: 'cat_shopping' },
+    { label: 'Dầu gội', amount: 165_000, categoryId: 'cat_shopping' },
+    { label: 'Trứng gà', amount: 48_000, categoryId: 'cat_food' },
+  ];
+
+  const unmerged = buildSplitTransactionsPayload({
+    items: rows,
+    prefix: 'Siêu thị',
+    mergeSameCategory: false,
+    totalAmount: 248_000,
+  });
+  assertEqual(unmerged.length, 3);
+  assertEqual(unmerged[0].note, 'Siêu thị: Gillet');
+  assertEqual(unmerged[2].note, 'Siêu thị: Trứng gà');
+  assertEqual(formatSplitItemNote('Trứng gà', 'Siêu thị'), 'Siêu thị: Trứng gà');
+
+  const merged = buildSplitTransactionsPayload({
+    items: rows,
+    prefix: 'Siêu thị',
+    mergeSameCategory: true,
+    totalAmount: 248_000,
+  });
+  assertEqual(merged.length, 2);
+  assertEqual(merged[0].categoryId, 'cat_shopping');
+  assertEqual(merged[0].amount, 200_000);
+  assertEqual(merged[0].note, 'Siêu thị: Gillet, Dầu gội');
+  assertEqual(merged[1].categoryId, 'cat_food');
+  assertEqual(merged[1].amount, 48_000);
+  assertEqual(merged[1].note, 'Siêu thị: Trứng gà');
+
+  let threwMismatch = false;
+  try {
+    buildSplitTransactionsPayload({ items: rows, prefix: '', mergeSameCategory: false, totalAmount: 200_000 });
+  } catch (_) {
+    threwMismatch = true;
+  }
+  assert(threwMismatch, 'Mismatched split sum must throw');
+});
+
+await test('approveNotificationRecordSplit & splitExistingTransaction keep balances, metadata, and dedup intact', async () => {
+  const dbName = `test_split_store_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  await store.addWallet({ presetId: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 22_894_663 });
+
+  const sms =
+    'Tài khoản thanh toán: 2152863578\nSố tiền GD: -248,000 VND\nSố dư cuối: 22,646,663 VND\nNội dung giao dịch: CONG TY TNHH HA DANG';
+  const ing = await store.ingestRawNotification({
+    app: 'com.bidv.smartbanking',
+    title: 'BIDV SmartBanking',
+    body: sms,
+    receivedAt: '2026-12-15T19:26:00+07:00',
+  });
+  assertEqual(ing.status, 'created');
+  const recId = ing.record.id;
+
+  // Must reject invalid split sum before touching wallet or notification status
+  let rejectedBadSum = false;
+  try {
+    await store.approveNotificationRecordSplit(recId, [
+      { note: 'A', amount: 100_000, categoryId: 'cat_shopping' },
+      { note: 'B', amount: 100_000, categoryId: 'cat_food' },
+    ]);
+  } catch (_) {
+    rejectedBadSum = true;
+  }
+  assert(rejectedBadSum, 'approveNotificationRecordSplit must reject sum != 248000');
+
+  const splitRes = await store.approveNotificationRecordSplit(recId, [
+    { note: 'Siêu thị: Gillet', rawLabel: 'Gillet', amount: 35_000, categoryId: 'cat_shopping' },
+    { note: 'Siêu thị: Dầu gội', rawLabel: 'Dầu gội', amount: 165_000, categoryId: 'cat_shopping' },
+    { note: 'Siêu thị: Trứng gà', rawLabel: 'Trứng gà', amount: 48_000, categoryId: 'cat_food' },
+  ]);
+  assert(Boolean(splitRes.splitGroupId), 'Expected splitGroupId');
+  assertEqual(splitRes.transactions.length, 3);
+  assertEqual(splitRes.transactions[0].parentAmount, 248_000);
+  assertEqual(splitRes.transactions[0].rawBankSms, sms);
+
+  const snap = await store.getSnapshot();
+  const summaries = computeWalletSummaries(snap.wallets, snap.transactions, snap.notificationRecords);
+  const bidv = summaries.find((w) => w.id === 'wallet_bidv');
+  assertEqual(bidv.approvedBalance, 22_646_663);
+  assertEqual(bidv.bankDiscrepancy, 0);
+
+  const cf = computeCashflowSummary(snap.transactions, '2026-12');
+  assertEqual(cf.expense, 248_000);
+  assertEqual(cf.byCategory.get('cat_shopping'), 200_000);
+  assertEqual(cf.byCategory.get('cat_food'), 48_000);
+
+  // Delayed retry of same bank notification must still be blocked cleanly via dedupKey
+  const retry = await store.ingestRawNotification({
+    app: 'com.bidv.smartbanking',
+    title: 'BIDV SmartBanking',
+    body: sms,
+    receivedAt: '2026-12-15T19:27:00+07:00',
+  });
+  assertEqual(retry.status, 'duplicate');
+
+  // Retroactive split on a manual transaction preserves total expense & balance
+  const manualTx = await store.addManualTransaction({
+    type: 'expense',
+    amount: 100_000,
+    walletId: 'wallet_bidv',
+    categoryId: 'cat_other_exp',
+    note: 'Đi tạp hóa',
+    occurredAt: '2026-12-15T20:00:00+07:00',
+  });
+  const retro = await store.splitExistingTransaction(manualTx.id, [
+    { note: 'Kem đánh răng', rawLabel: 'Kem đánh răng', amount: 40_000, categoryId: 'cat_shopping' },
+    { note: 'Sữa tươi', rawLabel: 'Sữa tươi', amount: 60_000, categoryId: 'cat_food' },
+  ]);
+  assertEqual(retro.transactions.length, 2);
+
+  const snapAfter = await store.getSnapshot();
+  const summariesAfter = computeWalletSummaries(snapAfter.wallets, snapAfter.transactions, snapAfter.notificationRecords);
+  assertEqual(summariesAfter.find((w) => w.id === 'wallet_bidv').approvedBalance, 22_546_663);
+  const cfAfter = computeCashflowSummary(snapAfter.transactions, '2026-12');
+  assertEqual(cfAfter.expense, 348_000);
+  assert(!snapAfter.transactions.some((t) => t.id === manualTx.id), 'Original transaction must be replaced by split items');
+
+  if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
+    indexedDB.deleteDatabase(dbName);
+  }
 });
 
 const passed = results.filter((r) => r.ok).length;

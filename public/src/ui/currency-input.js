@@ -142,8 +142,15 @@ export function renderCurrencyInput({
   const hasText = formatted.length > 0;
   const clearLabel = lang === 'vi' ? 'Xóa số tiền' : 'Clear amount';
 
+  const fieldVariantClass =
+    variant === 'hero'
+      ? 'currency-field--hero'
+      : variant === 'compact'
+        ? 'currency-field--compact'
+        : '';
+
   return `
-    <div class="currency-field ${variant === 'hero' ? 'currency-field--hero' : ''}" data-currency-field>
+    <div class="currency-field ${fieldVariantClass}" data-currency-field>
       <div class="currency-input-box">
         <input
           ${id ? `id="${escapeHtml(id)}"` : ''}

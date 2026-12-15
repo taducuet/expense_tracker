@@ -22,6 +22,7 @@ import {
   deduplicatePendingRecords,
   parseBankNotification,
 } from './lib/parsers/bank-notifications.js';
+import { buildSplitTransactionsPayload, parseItemizedNote } from './lib/parsers/itemized-note.js';
 import { parseSmartText, parseSmartTextMulti } from './lib/parsers/smart-text.js';
 import {
   clearStoredGeminiApiKey,
@@ -39,8 +40,15 @@ import { renderCategoryIcon, renderTransferIcon, renderWalletIcon } from './ui/e
 import { brandMark, icon } from './ui/icons.js';
 import { renderOverviewView } from './ui/overview-view.js';
 import { renderQuickAddSheet, renderSmartQuickAddPreview } from './ui/quick-add-sheet.js';
-import { renderPasteModal, renderReviewCatChipInner, renderReviewPickerSheet, renderReviewView } from './ui/review-view.js';
+import {
+  renderPasteModal,
+  renderReviewCatChipInner,
+  renderReviewPickerSheet,
+  renderReviewSplitBannerInner,
+  renderReviewView,
+} from './ui/review-view.js';
 import { renderDataActionSheet, renderSettingsView, renderTimePickerSheet } from './ui/settings-view.js';
+import { computeSplitBillState, renderSplitBillSheet, renderSplitCatPillInner } from './ui/split-bill-sheet.js';
 import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 import { learnCategorization, normalizeVietnamese, smartCategorize } from './utils/smartCategorizer.js';
@@ -108,6 +116,20 @@ const state = {
   selectedTxId: null,
   txEditDraft: null,
   subPicker: null,
+  splitBill: {
+    open: false,
+    mode: 'pending',
+    sourceId: null,
+    txType: 'expense',
+    walletId: null,
+    totalAmount: 0,
+    prefix: '',
+    fallbackLabel: '',
+    mergeSameCategory: false,
+    items: [],
+    busy: false,
+    aiLoading: false,
+  },
   planTab: 'budgets',
   categoryFilterType: 'expense',
   showAddWallet: false,
@@ -296,6 +318,7 @@ let shellRoot = null;
 let quickAddDialog = null;
 let pasteDialog = null;
 let txDetailDialog = null;
+let splitBillDialog = null;
 let monthDialog = null;
 let walletSheetDialog = null;
 let dataSheetDialog = null;
@@ -366,6 +389,11 @@ function ensureMount() {
   txDetailDialog.className = 'sheet-dialog';
   txDetailDialog.setAttribute('aria-labelledby', 'tx-detail-title');
 
+  splitBillDialog = document.createElement('dialog');
+  splitBillDialog.id = 'split-bill-dialog';
+  splitBillDialog.className = 'sheet-dialog';
+  splitBillDialog.setAttribute('aria-labelledby', 'split-bill-title');
+
   monthDialog = document.createElement('dialog');
   monthDialog.id = 'month-sheet-dialog';
   monthDialog.className = 'sheet-dialog';
@@ -394,6 +422,7 @@ function ensureMount() {
     quickAddDialog,
     pasteDialog,
     txDetailDialog,
+    splitBillDialog,
     monthDialog,
     walletSheetDialog,
     dataSheetDialog,
@@ -434,6 +463,20 @@ function ensureMount() {
   });
   txDetailDialog.addEventListener('click', (e) => {
     if (e.target === txDetailDialog) closeTxDetail();
+  });
+
+  splitBillDialog.addEventListener('close', () => {
+    if (state.splitBill.open) {
+      const wasTxMode = state.splitBill.mode === 'transaction' && Boolean(state.selectedTxId);
+      state.splitBill.open = false;
+      state.splitBill.busy = false;
+      state.splitBill.aiLoading = false;
+      splitBillDialog.innerHTML = '';
+      if (!wasTxMode) restoreOpenerFocus();
+    }
+  });
+  splitBillDialog.addEventListener('click', (e) => {
+    if (e.target === splitBillDialog) closeSplitBillModal();
   });
 
   monthDialog.addEventListener('close', () => {
@@ -1099,7 +1142,7 @@ function closeWalletSheet() {
 function resolveReviewContext(rec, overrideDraft = null) {
   const categories = state.snapshot?.categories || [];
   const wallets = state.snapshot?.wallets || [];
-  const idbRules = state.snapshot?.categoryRules || [];
+  const idbRules = state.snapshot?.rules || state.snapshot?.categoryRules || [];
   const txType = rec.direction === 'in' ? 'income' : 'expense';
   const compatibleCats = categories.filter((c) => c.type === txType);
   const otherWallets = wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
@@ -1153,6 +1196,7 @@ function resolveReviewContext(rec, overrideDraft = null) {
 function patchReviewCardFromInput(card, rec, nextNote) {
   if (!rec || !state.snapshot) return;
   const lang = state.snapshot.settings?.language || 'vi';
+  const idbRules = state.snapshot.rules || state.snapshot.categoryRules || [];
   const prev = state.reviewDrafts[rec.id] || {};
   const ctx = resolveReviewContext(rec, { ...prev, note: nextNote });
   const draft = {
@@ -1170,7 +1214,7 @@ function patchReviewCardFromInput(card, rec, nextNote) {
       rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
       type: ctx.txType,
       categories: state.snapshot.categories,
-      idbRules: state.snapshot.categoryRules || [],
+      idbRules,
     });
     if (smartRes.categoryId) {
       draft.targetValue = `cat:${smartRes.categoryId}`;
@@ -1201,6 +1245,25 @@ function patchReviewCardFromInput(card, rec, nextNote) {
         selectedTargetWallet: null,
         isAutoMatched: isAuto,
       });
+    }
+  }
+
+  const splitBanner = card.querySelector('[data-role="review-split-banner"]');
+  if (splitBanner) {
+    const parsedSplit =
+      ctx.activeMode !== 'transfer'
+        ? parseItemizedNote(nextNote, rec.amount, {
+            type: ctx.txType,
+            categories: state.snapshot.categories,
+            idbRules,
+            rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+          })
+        : { detected: false };
+    splitBanner.innerHTML = renderReviewSplitBannerInner(parsedSplit, rec.id, lang);
+    splitBanner.classList.toggle('is-hidden', !parsedSplit.detected);
+    const manualSplitChip = card.querySelector('.review-chip-btn--split');
+    if (manualSplitChip) {
+      manualSplitChip.classList.toggle('is-hidden', Boolean(parsedSplit.detected));
     }
   }
 }
@@ -1550,11 +1613,368 @@ function closeTxDetail() {
   closeDialogWithMotion(txDetailDialog, restoreOpenerFocus);
 }
 
+let splitRowUidSeq = 0;
+function nextSplitRowUid() {
+  splitRowUidSeq += 1;
+  return `srow_${Date.now().toString(36)}_${splitRowUidSeq}`;
+}
+
+function renderSplitBillModal() {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.splitBill.open) {
+    if (splitBillDialog.open) splitBillDialog.close();
+    splitBillDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderSplitBillSheet(effectiveState());
+  if (!html) {
+    closeSplitBillModal();
+    return;
+  }
+
+  const wasOpen = splitBillDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(splitBillDialog) : null;
+  const prevBody = wasOpen ? splitBillDialog.querySelector('.sheet-body') : null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+
+  splitBillDialog.innerHTML = html;
+
+  const nextBody = splitBillDialog.querySelector('.sheet-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    cancelDialogClose(splitBillDialog);
+    splitBillDialog.showModal();
+    const initialEl =
+      splitBillDialog.querySelector('[data-initial-focus]') ||
+      splitBillDialog.querySelector('[data-currency-input="true"]') ||
+      splitBillDialog.querySelector('input, button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(splitBillDialog);
+    restoreFocusState(splitBillDialog, focusSaved);
+  }
+}
+
+function closeSplitBillModal() {
+  const wasTxMode = state.splitBill.mode === 'transaction' && Boolean(state.selectedTxId);
+  state.splitBill.open = false;
+  state.splitBill.busy = false;
+  state.splitBill.aiLoading = false;
+  closeDialogWithMotion(splitBillDialog, wasTxMode ? null : restoreOpenerFocus);
+}
+
+function patchSplitBillSummaryDom() {
+  if (!splitBillDialog || !state.splitBill.open || !state.snapshot) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const computed = computeSplitBillState(state.splitBill, state.snapshot.categories, lang);
+
+  const pillEl = splitBillDialog.querySelector('[data-role="split-status-pill"]');
+  if (pillEl) {
+    if (computed.status === 'exact') {
+      pillEl.innerHTML = `<span class="split-status-pill is-exact">${escapeHtml(t(lang, 'splitMatchedExact'))}</span>`;
+    } else if (computed.status === 'under') {
+      pillEl.innerHTML = `<span class="split-status-pill is-under tabular">${escapeHtml(
+        t(lang, 'splitRemainingLabel', { amount: formatVnd(computed.remaining, lang) })
+      )}</span>`;
+    } else {
+      pillEl.innerHTML = `<span class="split-status-pill is-over tabular">${escapeHtml(
+        t(lang, 'splitOverLabel', { amount: formatVnd(Math.abs(computed.remaining), lang) })
+      )}</span>`;
+    }
+  }
+
+  const remBar = splitBillDialog.querySelector('[data-role="split-remaining-bar"]');
+  if (remBar) {
+    remBar.classList.toggle('is-hidden', computed.remaining <= 0);
+    const remBtnSpan = remBar.querySelector('button span');
+    if (remBtnSpan) {
+      remBtnSpan.textContent = `${t(lang, 'splitAddRemainingBtn')} (${formatVnd(Math.max(0, computed.remaining), lang)})`;
+    }
+  }
+
+  const mergePreviewEl = splitBillDialog.querySelector('[data-role="split-merge-preview"]');
+  if (mergePreviewEl) {
+    mergePreviewEl.textContent = computed.mergePreviewText;
+    mergePreviewEl.classList.toggle('is-hidden', !computed.mergePreviewText);
+  }
+
+  const confirmBtn = splitBillDialog.querySelector('[data-role="split-confirm-btn"]');
+  if (confirmBtn) {
+    confirmBtn.disabled = !computed.canConfirm;
+    confirmBtn.textContent = computed.ctaText;
+  }
+
+  const removeBtns = splitBillDialog.querySelectorAll('[data-action="split-remove-row"]');
+  removeBtns.forEach((btn) => {
+    btn.disabled = state.splitBill.items.length <= 1;
+  });
+}
+
+function openSplitFromReview(recordId, openerEl = null) {
+  if (!state.snapshot) return;
+  const rec = state.snapshot.notificationRecords.find((r) => r.id === recordId);
+  if (!rec || rec.status === 'approved') return;
+
+  if (openerEl) lastDialogOpener = openerEl;
+  syncVisualViewport();
+
+  const card = document.querySelector(`article[data-record-id="${CSS.escape(recordId)}"]`);
+  const domNote = card?.querySelector('[data-field="note"]')?.value;
+  const draft = state.reviewDrafts[recordId] || {};
+  const noteVal = domNote !== undefined ? domNote : draft.note ?? '';
+  const txType = rec.direction === 'in' ? 'income' : 'expense';
+  const compatCats = (state.snapshot.categories || []).filter((c) => c.type === txType);
+  const ctx = resolveReviewContext(rec, { ...draft, note: noteVal });
+  const selectedCatId = ctx.targetValue?.startsWith('cat:')
+    ? ctx.targetValue.slice(4)
+    : compatCats[0]?.id || null;
+
+  const idbRules = state.snapshot.rules || state.snapshot.categoryRules || [];
+  const rawSource = rec.cleanNote || rec.rawNote || rec.rawBody || '';
+  const parsed = parseItemizedNote(noteVal, rec.amount, {
+    type: txType,
+    categories: state.snapshot.categories,
+    idbRules,
+    rawText: rawSource,
+  });
+
+  const cleanDraftLabel = String(noteVal || '').trim();
+  const items =
+    parsed.items.length >= 1
+      ? parsed.items.map((item) => ({
+          uid: nextSplitRowUid(),
+          label: item.label,
+          amountDigits: String(item.amount),
+          categoryId: item.categoryId || selectedCatId,
+          manualCategoryOverride: false,
+        }))
+      : [
+          {
+            uid: nextSplitRowUid(),
+            label: cleanDraftLabel,
+            amountDigits: '',
+            categoryId: selectedCatId,
+            manualCategoryOverride: false,
+          },
+          {
+            uid: nextSplitRowUid(),
+            label: '',
+            amountDigits: '',
+            categoryId: compatCats.find((c) => c.id !== selectedCatId)?.id || selectedCatId,
+            manualCategoryOverride: false,
+          },
+        ];
+
+  state.splitBill = {
+    open: true,
+    mode: 'pending',
+    sourceId: rec.id,
+    txType,
+    walletId: rec.walletId,
+    totalAmount: Math.max(0, Math.round(Number(rec.amount) || 0)),
+    prefix: parsed.prefix || '',
+    fallbackLabel: cleanDraftLabel || rec.cleanNote || '',
+    mergeSameCategory: false,
+    items,
+    busy: false,
+    aiLoading: false,
+  };
+  renderSplitBillModal();
+}
+
+function openSplitFromTransaction(txId, openerEl = null) {
+  if (!state.snapshot) return;
+  const tx = state.snapshot.transactions.find((tItem) => tItem.id === txId);
+  if (!tx || tx.type === 'transfer' || Math.round(Number(tx.amount) || 0) < 2) return;
+
+  if (openerEl) lastDialogOpener = openerEl;
+  syncVisualViewport();
+
+  const txType = tx.type === 'income' ? 'income' : 'expense';
+  const compatCats = (state.snapshot.categories || []).filter((c) => c.type === txType);
+  const defaultCatId =
+    compatCats.find((c) => c.id === tx.categoryId)?.id || compatCats[0]?.id || null;
+  const idbRules = state.snapshot.rules || state.snapshot.categoryRules || [];
+  const rawSource = tx.rawBankSms || tx.rawBody || tx.rawNote || '';
+  const parsed = parseItemizedNote(tx.note || '', tx.amount, {
+    type: txType,
+    categories: state.snapshot.categories,
+    idbRules,
+    rawText: rawSource,
+  });
+
+  const cleanTxNote = String(tx.note || '').trim();
+  const items =
+    parsed.items.length >= 1
+      ? parsed.items.map((item) => ({
+          uid: nextSplitRowUid(),
+          label: item.label,
+          amountDigits: String(item.amount),
+          categoryId: item.categoryId || defaultCatId,
+          manualCategoryOverride: false,
+        }))
+      : [
+          {
+            uid: nextSplitRowUid(),
+            label: cleanTxNote,
+            amountDigits: '',
+            categoryId: defaultCatId,
+            manualCategoryOverride: false,
+          },
+          {
+            uid: nextSplitRowUid(),
+            label: '',
+            amountDigits: '',
+            categoryId: compatCats.find((c) => c.id !== defaultCatId)?.id || defaultCatId,
+            manualCategoryOverride: false,
+          },
+        ];
+
+  state.splitBill = {
+    open: true,
+    mode: 'transaction',
+    sourceId: tx.id,
+    txType,
+    walletId: tx.walletId,
+    totalAmount: Math.max(0, Math.round(Number(tx.amount) || 0)),
+    prefix: parsed.prefix || '',
+    fallbackLabel: cleanTxNote,
+    mergeSameCategory: false,
+    items,
+    busy: false,
+    aiLoading: false,
+  };
+  renderSplitBillModal();
+}
+
+async function runSplitBillAiCategorize() {
+  if (!state.splitBill.open || !state.snapshot || state.splitBill.aiLoading) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const promptParts = state.splitBill.items
+    .map((row, idx) => {
+      const label = String(row.label || '').trim() || `${lang === 'vi' ? 'Mục' : 'Item'} ${idx + 1}`;
+      const digits = String(row.amountDigits || '').replace(/\D/g, '');
+      const amt = digits ? parseInt(digits, 10) : 1000;
+      return `${label} ${amt}đ`;
+    })
+    .filter(Boolean);
+  if (promptParts.length === 0) return;
+
+  const text = state.splitBill.prefix
+    ? `${state.splitBill.prefix}: ${promptParts.join(', ')}`
+    : promptParts.join(', ');
+
+  state.splitBill.aiLoading = true;
+  renderSplitBillModal();
+
+  try {
+    const res = await parseSmartEntryWithGemini({
+      text,
+      wallets: state.snapshot.wallets,
+      categories: state.snapshot.categories,
+      rules: state.snapshot.rules || [],
+      defaultWalletId: state.splitBill.walletId,
+      webhookSecret: state.snapshot.settings?.webhookSecret || '',
+    });
+
+    if (Array.isArray(res?.items) && res.items.length > 0) {
+      const compatCats = (state.snapshot.categories || []).filter(
+        (c) => c.type === state.splitBill.txType
+      );
+      state.splitBill.items.forEach((row, idx) => {
+        const byName = res.items.find(
+          (aiItem) =>
+            normalizeVietnamese(aiItem.note) &&
+            normalizeVietnamese(aiItem.note) === normalizeVietnamese(row.label)
+        );
+        const matched = byName || res.items[idx] || null;
+        if (matched?.categoryId && compatCats.some((c) => c.id === matched.categoryId)) {
+          row.categoryId = matched.categoryId;
+          row.manualCategoryOverride = false;
+        }
+      });
+      showToast(t(lang, 'splitAiDoneToast'));
+    }
+  } finally {
+    state.splitBill.aiLoading = false;
+    if (state.splitBill.open) renderSplitBillModal();
+  }
+}
+
+async function confirmSplitBill() {
+  if (!state.splitBill.open || !state.snapshot || state.splitBill.busy) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const computed = computeSplitBillState(state.splitBill, state.snapshot.categories, lang);
+  if (!computed.canConfirm) return;
+
+  let payload;
+  try {
+    payload = buildSplitTransactionsPayload({
+      items: computed.validRows,
+      prefix: state.splitBill.prefix,
+      mergeSameCategory: state.splitBill.mergeSameCategory,
+      totalAmount: computed.totalAmount,
+      fallbackLabel: state.splitBill.fallbackLabel,
+    });
+  } catch (err) {
+    showToast(err?.message || 'Invalid split');
+    return;
+  }
+
+  state.splitBill.busy = true;
+  const confirmBtn = splitBillDialog?.querySelector('[data-role="split-confirm-btn"]');
+  if (confirmBtn) confirmBtn.disabled = true;
+
+  try {
+    const sourceMode = state.splitBill.mode;
+    const sourceId = state.splitBill.sourceId;
+    const txType = state.splitBill.txType;
+
+    if (sourceMode === 'pending') {
+      await ledgerStore.approveNotificationRecordSplit(sourceId, payload);
+      delete state.reviewDrafts[sourceId];
+      for (const item of payload) {
+        if (item.categoryId && item.rawLabel) {
+          learnCategorization({
+            note: item.rawLabel,
+            rawText: '',
+            categoryId: item.categoryId,
+            type: txType,
+          });
+        }
+      }
+      state.splitBill.open = false;
+      state.splitBill.busy = false;
+      closeDialogWithMotion(splitBillDialog, restoreOpenerFocus);
+    } else {
+      await ledgerStore.splitExistingTransaction(sourceId, payload);
+      state.splitBill.open = false;
+      state.splitBill.busy = false;
+      state.selectedTxId = null;
+      state.txEditDraft = null;
+      closeDialogWithMotion(splitBillDialog, null);
+      closeDialogWithMotion(txDetailDialog, restoreOpenerFocus);
+    }
+
+    showToast(t(lang, 'splitSuccessToast', { count: payload.length }));
+  } catch (err) {
+    state.splitBill.busy = false;
+    if (confirmBtn) confirmBtn.disabled = false;
+    showToast(err?.message || 'Failed');
+  }
+}
+
 function renderAll() {
   renderShell();
   renderQuickAddModal();
   renderPasteModalDialog();
   renderTxDetailModal();
+  renderSplitBillModal();
   renderMonthSheet();
   renderWalletSheet();
   renderDataSheet();
@@ -1900,6 +2320,10 @@ document.addEventListener('click', async (e) => {
       closeTxDetail();
       return;
     }
+    if (ownerDialog === splitBillDialog) {
+      closeSplitBillModal();
+      return;
+    }
     if (ownerDialog === quickAddDialog) {
       closeQuickAdd();
       return;
@@ -1910,6 +2334,7 @@ document.addEventListener('click', async (e) => {
     }
     if (state.timePicker.open) closeTimePicker();
     if (hasOpenWalletSheet()) closeWalletSheet();
+    if (state.splitBill.open) closeSplitBillModal();
     if (state.quickAdd.open) closeQuickAdd();
     if (state.showPasteModal) closePasteModal();
     if (state.selectedTxId) closeTxDetail();
@@ -2065,6 +2490,93 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'sub-date-next-month' && state.subPicker?.kind === 'tx-edit-date') {
     state.subPicker.monthKey = shiftMonth(state.subPicker.monthKey || currentIsoMonth(), 1);
     renderWalletSheet();
+  } else if (action === 'open-split-review') {
+    openSplitFromReview(actionEl.getAttribute('data-record-id'), actionEl);
+  } else if (action === 'open-split-tx') {
+    openSplitFromTransaction(actionEl.getAttribute('data-tx-id') || state.selectedTxId, actionEl);
+  } else if (action === 'split-add-row' && state.splitBill.open) {
+    const txType = state.splitBill.txType === 'income' ? 'income' : 'expense';
+    const compatCats = (state.snapshot?.categories || []).filter((c) => c.type === txType);
+    const idbRules = state.snapshot?.rules || state.snapshot?.categoryRules || [];
+    let catId = compatCats[0]?.id || null;
+    if (state.splitBill.prefix) {
+      const cls = smartCategorize({
+        note: state.splitBill.prefix,
+        rawText: '',
+        type: txType,
+        categories: state.snapshot?.categories || [],
+        idbRules,
+      });
+      if (cls.categoryId) catId = cls.categoryId;
+    }
+    const newUid = nextSplitRowUid();
+    state.splitBill.items.push({
+      uid: newUid,
+      label: '',
+      amountDigits: '',
+      categoryId: catId,
+      manualCategoryOverride: false,
+    });
+    renderSplitBillModal();
+    splitBillDialog?.querySelector(`.split-item-label-input[data-uid="${CSS.escape(newUid)}"]`)?.focus({ preventScroll: true });
+  } else if (action === 'split-add-remaining' && state.splitBill.open) {
+    const computed = computeSplitBillState(state.splitBill, state.snapshot?.categories || [], lang);
+    if (computed.remaining > 0) {
+      const txType = state.splitBill.txType === 'income' ? 'income' : 'expense';
+      const compatCats = (state.snapshot?.categories || []).filter((c) => c.type === txType);
+      const idbRules = state.snapshot?.rules || state.snapshot?.categoryRules || [];
+      let catId = compatCats[0]?.id || null;
+      if (state.splitBill.prefix) {
+        const cls = smartCategorize({
+          note: state.splitBill.prefix,
+          rawText: '',
+          type: txType,
+          categories: state.snapshot?.categories || [],
+          idbRules,
+        });
+        if (cls.categoryId) catId = cls.categoryId;
+      }
+      const newUid = nextSplitRowUid();
+      state.splitBill.items.push({
+        uid: newUid,
+        label: '',
+        amountDigits: String(computed.remaining),
+        categoryId: catId,
+        manualCategoryOverride: false,
+      });
+      renderSplitBillModal();
+      splitBillDialog?.querySelector(`.split-item-label-input[data-uid="${CSS.escape(newUid)}"]`)?.focus({ preventScroll: true });
+    }
+  } else if (action === 'split-remove-row' && state.splitBill.open) {
+    const uid = actionEl.getAttribute('data-uid');
+    if (uid && state.splitBill.items.length > 1) {
+      state.splitBill.items = state.splitBill.items.filter((row) => row.uid !== uid);
+      renderSplitBillModal();
+    }
+  } else if (action === 'split-open-cat-picker' && state.splitBill.open) {
+    const uid = actionEl.getAttribute('data-uid');
+    if (uid && state.splitBill.items.some((row) => row.uid === uid)) {
+      resetWalletSheetFlags();
+      state.subPicker = { kind: 'split-item-cat', uid };
+      renderWalletSheet();
+    }
+  } else if (action === 'pick-sub-split-cat' && state.splitBill.open) {
+    const uid = actionEl.getAttribute('data-uid');
+    const catId = actionEl.getAttribute('data-cat-id');
+    const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
+    if (row && catId) {
+      row.categoryId = catId;
+      row.manualCategoryOverride = true;
+    }
+    closeWalletSheet();
+    renderSplitBillModal();
+  } else if (action === 'split-clear-prefix' && state.splitBill.open) {
+    state.splitBill.prefix = '';
+    renderSplitBillModal();
+  } else if (action === 'split-analyze-ai' && state.splitBill.open) {
+    await runSplitBillAiCategorize();
+  } else if (action === 'confirm-split-bill' && state.splitBill.open) {
+    await confirmSplitBill();
   } else if (action === 'qa-smart-pick-image') {
     document.getElementById('qa-smart-image-input')?.click();
   } else if (action === 'qa-smart-clear-image') {
@@ -2662,6 +3174,13 @@ document.addEventListener('click', async (e) => {
         state.txEditDraft.amountDigits = '';
         const submitBtn = txDetailDialog?.querySelector('[data-role="tx-edit-submit"]');
         if (submitBtn) submitBtn.disabled = true;
+      } else if (inputEl.getAttribute('data-action') === 'split-item-amount' && state.splitBill.open) {
+        const uid = inputEl.getAttribute('data-uid');
+        const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
+        if (row) {
+          row.amountDigits = '';
+          patchSplitBillSummaryDom();
+        }
       }
       inputEl.focus({ preventScroll: true });
     }
@@ -2702,6 +3221,13 @@ document.addEventListener('click', async (e) => {
             const sign = item.type === 'income' ? '+' : '-';
             amtBtn.textContent = `${sign}${formatVnd(item.amount, lang)}`;
           }
+        }
+      } else if (inputEl.getAttribute('data-action') === 'split-item-amount' && state.splitBill.open) {
+        const uid = inputEl.getAttribute('data-uid');
+        const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
+        if (row) {
+          row.amountDigits = synced.digits;
+          patchSplitBillSummaryDom();
         }
       }
       inputEl.focus({ preventScroll: true });
@@ -2848,6 +3374,51 @@ document.addEventListener('input', (e) => {
           amtBtn.textContent = `${sign}${formatVnd(item.amount, lang)}`;
         }
       }
+    } else if (action === 'split-item-amount' && state.splitBill.open) {
+      const uid = e.target.getAttribute('data-uid');
+      const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
+      if (row) {
+        row.amountDigits = synced.digits;
+        patchSplitBillSummaryDom();
+      }
+    }
+  } else if (action === 'split-item-label' && state.splitBill.open) {
+    const uid = e.target.getAttribute('data-uid');
+    const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
+    if (row && state.snapshot) {
+      row.label = e.target.value;
+      if (!row.manualCategoryOverride) {
+        const txType = state.splitBill.txType === 'income' ? 'income' : 'expense';
+        const idbRules = state.snapshot.rules || state.snapshot.categoryRules || [];
+        let cls = smartCategorize({
+          note: row.label,
+          rawText: '',
+          type: txType,
+          categories: state.snapshot.categories,
+          idbRules,
+        });
+        if (!cls.matched && state.splitBill.prefix) {
+          const pCls = smartCategorize({
+            note: `${state.splitBill.prefix} ${row.label}`,
+            rawText: '',
+            type: txType,
+            categories: state.snapshot.categories,
+            idbRules,
+          });
+          if (pCls.matched) cls = pCls;
+        }
+        if (cls.categoryId) {
+          row.categoryId = cls.categoryId;
+          const rowEl = e.target.closest('.split-item-row');
+          const catPill = rowEl?.querySelector('[data-role="split-cat-pill"]');
+          const catObj = state.snapshot.categories.find((c) => c.id === cls.categoryId);
+          if (catPill && catObj) {
+            const lang = state.snapshot.settings?.language || 'vi';
+            catPill.innerHTML = renderSplitCatPillInner(catObj, lang);
+          }
+        }
+      }
+      patchSplitBillSummaryDom();
     }
   } else if (action === 'tx-edit-note' && state.txEditDraft) {
     state.txEditDraft.note = e.target.value;
@@ -2948,6 +3519,9 @@ document.addEventListener('change', async (e) => {
 
   if (action === 'toggle-clear-reset-balances') {
     state.clearHistoryResetBalances = Boolean(e.target.checked);
+  } else if (action === 'split-toggle-merge' && state.splitBill.open) {
+    state.splitBill.mergeSameCategory = Boolean(e.target.checked);
+    patchSplitBillSummaryDom();
   } else if (action === 'qa-smart-image-change') {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3322,6 +3896,7 @@ document.addEventListener('keydown', async (e) => {
     !e.altKey &&
     !inTextField &&
     !state.quickAdd.open &&
+    !state.splitBill.open &&
     !state.showPasteModal &&
     !state.selectedTxId &&
     !state.monthMenuOpen &&
@@ -3427,6 +4002,10 @@ window.__handleAndroidBack = () => {
   }
   if (hasOpenWalletSheet()) {
     closeWalletSheet();
+    return true;
+  }
+  if (state.splitBill.open) {
+    closeSplitBillModal();
     return true;
   }
   if (state.quickAdd.open) {

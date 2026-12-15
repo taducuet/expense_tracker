@@ -765,6 +765,102 @@ export class LocalLedgerStore {
     return tx;
   }
 
+  /**
+   * Approve a pending bank notification split into multiple categorized transactions.
+   * Sum of splitItems MUST strictly equal record.amount to guarantee accounting integrity.
+   */
+  async approveNotificationRecordSplit(recordId, splitItems = []) {
+    const record = await this.getById('notification_records', recordId);
+    if (!record || record.status === 'approved') return null;
+
+    const totalAmount = Math.round(Number(record.amount) || 0);
+    if (totalAmount <= 0) throw new Error('Invalid notification amount');
+
+    const categories = await this.getAll('categories');
+    const txType = record.direction === 'in' ? 'income' : 'expense';
+    const compatibleCats = categories.filter((c) => c.type === txType);
+    const defaultCatId =
+      record.suggestedCategoryId && compatibleCats.some((c) => c.id === record.suggestedCategoryId)
+        ? record.suggestedCategoryId
+        : compatibleCats[0]?.id || null;
+
+    const cleaned = [];
+    for (const item of splitItems || []) {
+      const amount = Math.round(Number(item?.amount) || 0);
+      if (amount <= 0) continue;
+      const validCat = compatibleCats.find((c) => c.id === item?.categoryId);
+      cleaned.push({
+        amount,
+        note: String(item?.note ?? item?.label ?? '').trim(),
+        rawLabel: String(item?.rawLabel ?? item?.label ?? item?.note ?? '').trim(),
+        categoryId: validCat ? validCat.id : defaultCatId,
+      });
+    }
+
+    if (cleaned.length === 0) {
+      throw new Error('Split requires at least 1 item');
+    }
+    const splitSum = cleaned.reduce((acc, item) => acc + item.amount, 0);
+    if (splitSum !== totalAmount) {
+      throw new Error(`Split sum (${splitSum}) must equal bill total (${totalAmount})`);
+    }
+
+    const recordDedupKey = record.dedupKey || buildNotificationDedupFingerprint(record).dedupKey;
+    const rawNote = record.rawNote || record.cleanNote || '';
+    const rawBody = record.rawBody || '';
+    const rawBankSms = rawBody || rawNote;
+    const fallbackNote = cleanBankMemo(record.cleanNote || rawNote || rawBody) || record.cleanNote || '';
+    const splitGroupId = generateId('split');
+    const nowIso = new Date().toISOString();
+
+    const createdTxs = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const item = cleaned[i];
+      const note = item.note || fallbackNote;
+      const tx = {
+        id: generateId('tx'),
+        type: txType,
+        amount: item.amount,
+        walletId: record.walletId,
+        toWalletId: null,
+        categoryId: item.categoryId,
+        note,
+        rawNote,
+        rawBody,
+        rawBankSms,
+        splitGroupId,
+        parentAmount: totalAmount,
+        splitIndex: i + 1,
+        splitTotal: cleaned.length,
+        occurredAt: record.occurredAt,
+        source: 'notification_approved',
+        classificationState: 'user_confirmed',
+        notificationRecordId: record.id,
+        dedupKey: recordDedupKey,
+        balanceAfter: record.balanceAfter ?? null,
+        createdAt: nowIso,
+      };
+      await this.put('transactions', tx);
+      createdTxs.push(tx);
+
+      if (item.categoryId && item.rawLabel) {
+        await this.upsertLearnedRule(item.rawLabel, item.categoryId, txType);
+      }
+    }
+
+    await this.put('notification_records', {
+      ...record,
+      dedupKey: recordDedupKey,
+      status: 'approved',
+      approvedTransactionId: createdTxs[0].id,
+      approvedTransactionIds: createdTxs.map((t) => t.id),
+      splitGroupId,
+    });
+
+    this.notify({ type: 'approved_split', transactions: createdTxs, splitGroupId });
+    return { splitGroupId, transactions: createdTxs };
+  }
+
   async approveAllPending() {
     const records = (await this.getAll('notification_records'))
       .filter((r) => r.status === 'pending')
@@ -1002,6 +1098,107 @@ export class LocalLedgerStore {
 
     this.notify({ type: 'transaction_updated', transaction: updated, learnedRule });
     return updated;
+  }
+
+  /**
+   * Retroactively split an existing non-transfer transaction into multiple categorized items.
+   * Sum of splitItems MUST strictly equal tx.amount so wallet balance remains unchanged.
+   */
+  async splitExistingTransaction(txId, splitItems = []) {
+    const tx = await this.getById('transactions', txId);
+    if (!tx || tx.type === 'transfer') return null;
+
+    const totalAmount = Math.round(Number(tx.amount) || 0);
+    if (totalAmount <= 0) throw new Error('Amount must be > 0');
+
+    const categories = await this.getAll('categories');
+    const compatibleCats = categories.filter((c) => c.type === tx.type);
+    const defaultCatId =
+      tx.categoryId && compatibleCats.some((c) => c.id === tx.categoryId)
+        ? tx.categoryId
+        : compatibleCats[0]?.id || null;
+
+    const cleaned = [];
+    for (const item of splitItems || []) {
+      const amount = Math.round(Number(item?.amount) || 0);
+      if (amount <= 0) continue;
+      const validCat = compatibleCats.find((c) => c.id === item?.categoryId);
+      cleaned.push({
+        amount,
+        note: String(item?.note ?? item?.label ?? '').trim(),
+        rawLabel: String(item?.rawLabel ?? item?.label ?? item?.note ?? '').trim(),
+        categoryId: validCat ? validCat.id : defaultCatId,
+      });
+    }
+
+    if (cleaned.length === 0) {
+      throw new Error('Split requires at least 1 item');
+    }
+    const splitSum = cleaned.reduce((acc, item) => acc + item.amount, 0);
+    if (splitSum !== totalAmount) {
+      throw new Error(`Split sum (${splitSum}) must equal transaction total (${totalAmount})`);
+    }
+
+    const splitGroupId = tx.splitGroupId || generateId('split');
+    const parentAmount = Math.round(Number(tx.parentAmount || totalAmount) || totalAmount);
+    const rawBankSms = tx.rawBankSms || tx.rawBody || tx.rawNote || '';
+    const nowIso = new Date().toISOString();
+
+    const createdTxs = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const item = cleaned[i];
+      const nextTx = {
+        id: generateId('tx'),
+        type: tx.type,
+        amount: item.amount,
+        walletId: tx.walletId,
+        toWalletId: null,
+        categoryId: item.categoryId,
+        note: item.note || String(tx.note || '').trim(),
+        rawNote: tx.rawNote || '',
+        rawBody: tx.rawBody || '',
+        rawBankSms,
+        splitGroupId,
+        parentAmount,
+        splitIndex: i + 1,
+        splitTotal: cleaned.length,
+        occurredAt: tx.occurredAt || nowIso,
+        source: tx.source || 'manual',
+        classificationState: 'user_confirmed',
+        notificationRecordId: tx.notificationRecordId ?? null,
+        dedupKey: tx.dedupKey ?? null,
+        balanceAfter: tx.balanceAfter ?? null,
+        createdAt: tx.createdAt || nowIso,
+      };
+      await this.put('transactions', nextTx);
+      createdTxs.push(nextTx);
+
+      if (item.categoryId && item.rawLabel) {
+        await this.upsertLearnedRule(item.rawLabel, item.categoryId, tx.type);
+      }
+    }
+
+    await this.remove('transactions', tx.id);
+
+    if (tx.notificationRecordId) {
+      const rec = await this.getById('notification_records', tx.notificationRecordId);
+      if (rec) {
+        await this.put('notification_records', {
+          ...rec,
+          approvedTransactionId: createdTxs[0].id,
+          approvedTransactionIds: createdTxs.map((t) => t.id),
+          splitGroupId,
+        });
+      }
+    }
+
+    this.notify({
+      type: 'transaction_split',
+      originalTxId: tx.id,
+      transactions: createdTxs,
+      splitGroupId,
+    });
+    return { splitGroupId, transactions: createdTxs };
   }
 
   async deleteTransaction(txId) {

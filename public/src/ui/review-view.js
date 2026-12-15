@@ -1,7 +1,8 @@
-import { formatVndHtml } from '../lib/format/vnd.js';
+import { formatVnd, formatVndHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { toDateKey } from '../lib/ledger/balances.js';
 import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
+import { parseItemizedNote } from '../lib/parsers/itemized-note.js';
 import {
   cleanBankMemo,
   getQuickNoteTags,
@@ -11,6 +12,44 @@ import {
 import { escapeHtml, formatDateHeading, formatTimeShort } from './dom.js';
 import { renderCategoryIcon, renderWalletIcon } from './entity-icons.js';
 import { icon } from './icons.js';
+
+export function renderReviewSplitBannerInner(parsed, recordId, lang = 'vi') {
+  if (!parsed || !parsed.detected) return '';
+  const count = parsed.items.length;
+  let text = '';
+  if (parsed.isExact) {
+    text = t(lang, 'splitAutoPillExact', {
+      count,
+      amount: formatVnd(parsed.totalAmount, lang),
+    });
+  } else if (parsed.remaining > 0) {
+    text = t(lang, 'splitAutoPillUnder', {
+      count,
+      amount: formatVnd(parsed.remaining, lang),
+    });
+  } else {
+    text = t(lang, 'splitAutoPillOver', {
+      count,
+      amount: formatVnd(Math.abs(parsed.remaining), lang),
+    });
+  }
+
+  return `
+    <button
+      type="button"
+      class="review-split-trigger ${parsed.isExact ? 'is-exact' : ''}"
+      data-action="open-split-review"
+      data-record-id="${escapeHtml(recordId)}"
+      aria-haspopup="dialog"
+    >
+      <span class="review-split-trigger-lead">
+        ${icon('scissors', 14)}
+        <span class="truncate">${escapeHtml(text)}</span>
+      </span>
+      ${icon('chevronRight', 14)}
+    </button>
+  `;
+}
 
 export function renderReviewCatChipInner({
   lang,
@@ -171,7 +210,7 @@ export function renderReviewView(state) {
                               rawText: rawSourceText,
                               type: txType,
                               categories: snapshot.categories,
-                              idbRules: snapshot.categoryRules || [],
+                              idbRules: snapshot.rules || snapshot.categoryRules || [],
                             });
                             const defaultCatId =
                               smartRes.matched && smartRes.categoryId
@@ -204,6 +243,15 @@ export function renderReviewView(state) {
                               })
                             : [];
                         const normNote = normalizeVietnamese(noteValue);
+                        const itemized =
+                          reviewTab === 'pending' && activeMode !== 'transfer'
+                            ? parseItemizedNote(noteValue, rec.amount, {
+                                type: txType,
+                                categories: snapshot.categories,
+                                idbRules: snapshot.rules || snapshot.categoryRules || [],
+                                rawText: rawSourceText,
+                              })
+                            : { detected: false };
 
                         const modeLabel =
                           activeMode === 'transfer'
@@ -284,6 +332,12 @@ export function renderReviewView(state) {
                                     aria-label="${escapeHtml(t(lang, 'noteLabel'))}"
                                   />
 
+                                  <div
+                                    class="review-split-banner${itemized.detected ? '' : ' is-hidden'}"
+                                    data-role="review-split-banner"
+                                    data-record-id="${escapeHtml(rec.id)}"
+                                  >${renderReviewSplitBannerInner(itemized, rec.id, lang)}</div>
+
                                   ${
                                     quickTags.length > 0
                                       ? `<div class="review-quick-tags no-scrollbar" role="group" aria-label="${escapeHtml(t(lang, 'noteLabel'))}">
@@ -332,6 +386,20 @@ export function renderReviewView(state) {
                                           isAutoMatched,
                                         })}
                                       </button>
+                                      ${
+                                        activeMode !== 'transfer'
+                                          ? `<button
+                                              type="button"
+                                              class="review-chip-btn review-chip-btn--split${itemized.detected ? ' is-hidden' : ''}"
+                                              data-action="open-split-review"
+                                              data-record-id="${escapeHtml(rec.id)}"
+                                              aria-haspopup="dialog"
+                                            >
+                                              ${icon('scissors', 13)}
+                                              <span>${escapeHtml(t(lang, 'splitBillBtn'))}</span>
+                                            </button>`
+                                          : ''
+                                      }
                                     </div>
 
                                     <div class="review-action-group">

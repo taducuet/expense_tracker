@@ -1,4 +1,4 @@
-import { formatVndHtml } from '../lib/format/vnd.js';
+import { formatVnd, formatVndHtml } from '../lib/format/vnd.js';
 import { t } from '../lib/i18n/dictionaries.js';
 import { buildMonthlyCalendarGrid, toDateKey } from '../lib/ledger/balances.js';
 import { renderCurrencyInput } from './currency-input.js';
@@ -194,8 +194,10 @@ export function renderTxDetailSheet(state) {
   const detailIcon = isTransfer
     ? renderTransferIcon(42)
     : renderCategoryIcon(cat, 42);
-  const rawSms = tx.rawBody || tx.rawNote || '';
+  const rawSms = tx.rawBankSms || tx.rawBody || tx.rawNote || '';
   const showRawSms = rawSms && String(rawSms).trim() !== String(tx.note || '').trim();
+  const canSplitTx = !isTransfer && Math.round(Number(tx.amount) || 0) >= 2;
+  const parentAmt = Math.round(Number(tx.parentAmount || tx.amount) || 0);
 
   return `
     <div class="sheet-body">
@@ -222,6 +224,14 @@ export function renderTxDetailSheet(state) {
           ${isTransfer && toWallet ? `<span>→</span><span class="tx-wallet-mini">${renderWalletIcon(toWallet, 15)}<span>${escapeHtml(toWallet.name)}</span></span>` : ''}
         </div>
         ${
+          tx.splitGroupId
+            ? `<div class="tx-split-origin-pill tabular">
+                ${icon('scissors', 12)}
+                <span>${escapeHtml(t(lang, 'splitOriginBadge', { amount: formatVnd(parentAmt, lang) }))}</span>
+              </div>`
+            : ''
+        }
+        ${
           showRawSms
             ? `<div class="tx-raw-note-box">
                 <div style="font-weight:600;margin-bottom:2px;">${escapeHtml(t(lang, 'reviewBankRawLabel'))}</div>
@@ -231,11 +241,19 @@ export function renderTxDetailSheet(state) {
         }
       </div>
 
-      <div class="tx-detail-actions">
+      <div class="tx-detail-actions${canSplitTx ? ' tx-detail-actions--three' : ''}">
         <button type="button" class="btn btn-danger-soft" data-action="delete-tx" data-tx-id="${escapeHtml(tx.id)}">
           ${icon('trash', 16)}
           <span>${escapeHtml(t(lang, 'deleteShortBtn'))}</span>
         </button>
+        ${
+          canSplitTx
+            ? `<button type="button" class="btn btn-secondary" data-action="open-split-tx" data-tx-id="${escapeHtml(tx.id)}" aria-haspopup="dialog">
+                ${icon('scissors', 15)}
+                <span>${escapeHtml(t(lang, 'splitBillBtn'))}</span>
+              </button>`
+            : ''
+        }
         <button type="button" class="btn btn-primary" data-action="start-edit-tx" data-tx-id="${escapeHtml(tx.id)}">
           ${icon('edit', 16)}
           <span>${escapeHtml(t(lang, 'editBtn'))}</span>
@@ -246,7 +264,7 @@ export function renderTxDetailSheet(state) {
 }
 
 export function renderSubPickerSheet(state) {
-  const { snapshot, subPicker, txEditDraft, quickAdd } = state;
+  const { snapshot, subPicker, txEditDraft, quickAdd, splitBill } = state;
   if (!snapshot || !subPicker) return '';
 
   const lang = snapshot.settings?.language || 'vi';
@@ -448,6 +466,43 @@ export function renderSubPickerSheet(state) {
                     ${renderWalletIcon(w, 24)}
                     <span class="truncate">${escapeHtml(w.name)}</span>
                   </span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (subPicker.kind === 'split-item-cat') {
+    const item = splitBill?.items?.find((it) => it.uid === subPicker.uid);
+    if (!item) return '';
+    const txType = splitBill?.txType === 'income' ? 'income' : 'expense';
+    const cats = snapshot.categories.filter((c) => c.type === txType);
+    return `
+      <div class="sheet-body">
+        <div class="sheet-drag-handle" aria-hidden="true"></div>
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="card-header-main">
+            <h2 id="wallet-sheet-title" class="card-title">${escapeHtml(t(lang, 'reviewPickCategoryTitle'))}</h2>
+          </div>
+          <button type="button" class="icon-btn" style="padding:0;" data-action="close-modals" aria-label="${escapeHtml(t(lang, 'close'))}">${icon('x', 18)}</button>
+        </div>
+        <div class="cat-tile-grid">
+          ${cats
+            .map((c) => {
+              const isActive = c.id === item.categoryId;
+              return `
+                <button
+                  type="button"
+                  class="cat-tile ${isActive ? 'active' : ''}"
+                  data-action="pick-sub-split-cat"
+                  data-uid="${escapeHtml(item.uid)}"
+                  data-cat-id="${escapeHtml(c.id)}"
+                >
+                  ${renderCategoryIcon(c, 28)}
+                  <span class="cat-tile-label">${escapeHtml(lang === 'vi' ? c.nameVi : c.nameEn)}</span>
                 </button>
               `;
             })

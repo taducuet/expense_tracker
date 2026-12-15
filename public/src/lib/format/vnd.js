@@ -111,7 +111,7 @@ export function parseVndShorthand(raw) {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '')
-    .replace(/đ|vnd/g, '');
+    .replace(/vnđ|vnd|đ/g, '');
   if (!s) return null;
 
   // Pattern: 1tr5, 1tr250, 1m5, 2cu5 (major unit + fraction digits)

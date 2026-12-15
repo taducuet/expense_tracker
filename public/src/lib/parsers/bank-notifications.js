@@ -583,7 +583,7 @@ export function isDuplicateAgainstApprovedTx(candidate, tx, windowMs = DEDUP_FAL
   if (txDirection !== candDirection) return false;
 
   const candAbs = Math.abs(Math.round(Number(candidate.amount) || 0));
-  const txAbs = Math.abs(Math.round(Number(tx.amount) || 0));
+  const txAbs = Math.abs(Math.round(Number(tx.parentAmount || tx.amount) || 0));
   if (candAbs !== txAbs || candAbs === 0) return false;
 
   const txBal = tx.balanceAfter ?? tx.balance_after;
