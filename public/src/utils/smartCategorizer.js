@@ -162,6 +162,11 @@ export const SMART_KEYWORD_RULES = {
     ['do uong', 'cat_food'],
     ['nuoc ngot', 'cat_food'],
     ['tra', 'cat_food'],
+    ['ga ran', 'cat_food'],
+    ['thit ga', 'cat_food'],
+    ['ga nuong', 'cat_food'],
+    ['ga luoc', 'cat_food'],
+    ['uc ga', 'cat_food'],
 
     // Transport
     ['xang', 'cat_transport'],
@@ -186,6 +191,21 @@ export const SMART_KEYWORD_RULES = {
     ['quan ao', 'cat_shopping'],
     ['giay', 'cat_shopping'],
     ['mua', 'cat_shopping'],
+    ['mua sam', 'cat_shopping'],
+    ['chan', 'cat_shopping'],
+    ['chan ga', 'cat_shopping'],
+    ['ga', 'cat_shopping'],
+    ['ga giuong', 'cat_shopping'],
+    ['ga goi', 'cat_shopping'],
+    ['goi', 'cat_shopping'],
+    ['nem', 'cat_shopping'],
+    ['dem', 'cat_shopping'],
+    ['man', 'cat_shopping'],
+    ['rem', 'cat_shopping'],
+    ['gia dung', 'cat_shopping'],
+    ['do gia dung', 'cat_shopping'],
+    ['do dung', 'cat_shopping'],
+    ['noi that', 'cat_shopping'],
     ['gillet', 'cat_shopping'],
     ['gillette', 'cat_shopping'],
     ['dao cao', 'cat_shopping'],
@@ -203,8 +223,6 @@ export const SMART_KEYWORD_RULES = {
     ['nuoc rua chen', 'cat_shopping'],
     ['my pham', 'cat_shopping'],
     ['cham soc', 'cat_shopping'],
-    ['do gia dung', 'cat_shopping'],
-    ['do dung', 'cat_shopping'],
     ['pin', 'cat_shopping'],
     ['sac', 'cat_shopping'],
     ['cap', 'cat_shopping'],
@@ -231,6 +249,13 @@ export const SMART_KEYWORD_RULES = {
     ['tien nha', 'cat_bills'],
     ['phong tro', 'cat_bills'],
     ['giat la', 'cat_bills'],
+
+    // Housing
+    ['tro', 'cat_housing'],
+    ['tien tro', 'cat_housing'],
+    ['thue nha', 'cat_housing'],
+    ['nha cua', 'cat_housing'],
+    ['sua nha', 'cat_housing'],
 
     // Health
     ['thuoc', 'cat_health'],
@@ -554,4 +579,92 @@ export function getQuickNoteTags({
     .map((item) => item.label);
 
   return [...baseTags, ...topRecent].slice(0, 6);
+}
+
+const WALLET_ALIAS_MAP = {
+  wallet_bidv: ['bidv'],
+  wallet_vcb: ['vcb', 'vietcombank'],
+  wallet_tcb: ['tcb', 'techcombank'],
+  wallet_cake: ['cake', 'vpbank cake'],
+  wallet_momo: ['momo'],
+  wallet_viettel: ['viettel', 'viettel money', 'viettelpay'],
+  wallet_cash: ['tien mat', 'cash'],
+};
+
+function getWalletAliasesForTransfer(wallet) {
+  const aliases = new Set();
+  const id = String(wallet?.id || '');
+  if (WALLET_ALIAS_MAP[id]) {
+    for (const a of WALLET_ALIAS_MAP[id]) aliases.add(a);
+  }
+  const slug = normalizeVietnamese(String(wallet?.slug || '').replace(/_/g, ' '));
+  if (slug && slug.length >= 2) aliases.add(slug);
+  const fullName = normalizeVietnamese(wallet?.name || '');
+  if (fullName && fullName.length >= 2) aliases.add(fullName);
+  for (const part of String(wallet?.name || '').split('/')) {
+    const clean = normalizeVietnamese(part);
+    if (clean && clean.length >= 2) aliases.add(clean);
+  }
+  return Array.from(aliases);
+}
+
+/**
+ * Detect explicit transfer intent in a user-entered note (e.g. "chuyển ví", "nạp momo",
+ * "rút tiền mặt", "chuyển sang techcombank"). Does NOT trigger on generic "chuyen tien" or expense notes.
+ */
+export function detectNoteTransferIntent(note = '', wallets = [], sourceWalletId = null) {
+  const norm = normalizeVietnamese(note);
+  if (!norm) return { isTransferIntent: false, targetWalletId: null };
+
+  const otherWallets = (Array.isArray(wallets) ? wallets : []).filter(
+    (w) => w && !w.isArchived && w.id !== sourceWalletId
+  );
+  if (otherWallets.length === 0) {
+    return { isTransferIntent: false, targetWalletId: null };
+  }
+
+  const padded = ` ${norm} `;
+  const findMentionedOtherWallet = () => {
+    for (const w of otherWallets) {
+      const aliases = getWalletAliasesForTransfer(w);
+      if (aliases.some((alias) => padded.includes(` ${alias} `))) {
+        return w.id;
+      }
+    }
+    return null;
+  };
+
+  if (/\b(rut tien mat|rut mat|rut tien atm|rut atm)\b/.test(norm)) {
+    const cashWallet = otherWallets.find((w) => w.type === 'cash' || w.id === 'wallet_cash');
+    return {
+      isTransferIntent: true,
+      targetWalletId: cashWallet ? cashWallet.id : findMentionedOtherWallet() || otherWallets[0].id,
+    };
+  }
+
+  if (
+    /\b(chuyen vi|chuyen sang|chuyen qua|chuyen vao vi|chuyen khoan noi bo|chuyen tien noi bo|nap vi|nap tien vi|nap tien vao)\b/.test(
+      norm
+    )
+  ) {
+    return {
+      isTransferIntent: true,
+      targetWalletId: findMentionedOtherWallet() || otherWallets[0].id,
+    };
+  }
+
+  for (const w of otherWallets) {
+    const aliases = getWalletAliasesForTransfer(w);
+    for (const alias of aliases) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const targetedRe = new RegExp(
+        `(?:^|\\s)(?:nap|rut|chuyen\\s+(?:tien\\s+)?(?:sang|qua|vao|ve|den))\\s+(?:vi\\s+|tk\\s+|tai\\s+khoan\\s+)?${escaped}(?:\\s|$)`
+      );
+      if (targetedRe.test(norm)) {
+        return { isTransferIntent: true, targetWalletId: w.id };
+      }
+    }
+  }
+
+  return { isTransferIntent: false, targetWalletId: null };
 }

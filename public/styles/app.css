@@ -1098,6 +1098,7 @@ body.is-scrolled .top-bar {
 .badge-income { background: var(--accent-income-soft); color: var(--ink-income); }
 .badge-expense { background: var(--accent-expense-soft); color: var(--ink-expense); }
 .badge-transfer { background: var(--accent-transfer-soft); color: var(--ink-transfer); }
+.badge-transfer.is-hidden { display: none; }
 .badge-warning { background: var(--accent-warning-soft); color: var(--ink-warning); }
 .badge-muted { background: var(--surface-elevated); color: var(--text-secondary); }
 

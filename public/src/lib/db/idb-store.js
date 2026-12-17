@@ -17,7 +17,11 @@ import {
   isDuplicateRecordMatch,
   parseBankNotification,
 } from '../parsers/bank-notifications.js';
-import { detectSingleSidedTransfer, findPairedTransferRecord } from '../parsers/transfer-matcher.js';
+import {
+  canDefaultRecordToTransfer,
+  detectSingleSidedTransfer,
+  findPairedTransferRecord,
+} from '../parsers/transfer-matcher.js';
 import { buildLearnedRule, classifyTransactionInstant } from '../classifier/auto-classify.js';
 import { computeWalletSummaries } from '../ledger/balances.js';
 import { cleanBankMemo } from '../../utils/smartCategorizer.js';
@@ -582,14 +586,16 @@ export class LocalLedgerStore {
         }
       }
 
-      const [rules, categories] = await Promise.all([
+      const [rules, categories, allWallets] = await Promise.all([
         this.getAll('category_rules'),
         this.getAll('categories'),
+        this.getAll('wallets'),
       ]);
 
+      const activeWallets = allWallets.filter((w) => !w.isArchived);
       const txType = parsed.direction === 'in' ? 'income' : 'expense';
       const cls = classifyTransactionInstant(parsed.cleanNote || parsed.rawNote, txType, rules, categories);
-      const singleTransfer = detectSingleSidedTransfer({ ...parsed, rawBody });
+      const singleTransfer = detectSingleSidedTransfer({ ...parsed, rawBody }, activeWallets);
 
       const newRecord = {
         id: generateId('nrec'),
@@ -675,7 +681,10 @@ export class LocalLedgerStore {
     if (!record || record.status === 'approved') return null;
 
     const recordDedupKey = record.dedupKey || buildNotificationDedupFingerprint(record).dedupKey;
-    const asTransfer = overrides.asTransfer !== undefined ? overrides.asTransfer : record.isSuggestedTransfer;
+    const asTransfer =
+      overrides.asTransfer !== undefined
+        ? Boolean(overrides.asTransfer)
+        : canDefaultRecordToTransfer(record, await this.getAll('wallets'));
     const rawNote = record.rawNote || record.cleanNote || '';
     const rawBody = record.rawBody || '';
     const fallbackNote = cleanBankMemo(record.cleanNote || rawNote || rawBody) || record.cleanNote || '';

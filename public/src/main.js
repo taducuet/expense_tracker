@@ -23,6 +23,7 @@ import {
   parseBankNotification,
 } from './lib/parsers/bank-notifications.js';
 import { buildSplitTransactionsPayload, parseItemizedNote } from './lib/parsers/itemized-note.js';
+import { canDefaultRecordToTransfer } from './lib/parsers/transfer-matcher.js';
 import { parseSmartText, parseSmartTextMulti } from './lib/parsers/smart-text.js';
 import {
   clearStoredGeminiApiKey,
@@ -51,7 +52,12 @@ import { renderDataActionSheet, renderSettingsView, renderTimePickerSheet } from
 import { computeSplitBillState, renderSplitBillSheet, renderSplitCatPillInner } from './ui/split-bill-sheet.js';
 import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
-import { learnCategorization, normalizeVietnamese, smartCategorize } from './utils/smartCategorizer.js';
+import {
+  detectNoteTransferIntent,
+  learnCategorization,
+  normalizeVietnamese,
+  smartCategorize,
+} from './utils/smartCategorizer.js';
 
 const ROUTE_PATHS = {
   overview: '/',
@@ -1147,7 +1153,8 @@ function resolveReviewContext(rec, overrideDraft = null) {
   const compatibleCats = categories.filter((c) => c.type === txType);
   const otherWallets = wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
   const draft = overrideDraft || state.reviewDrafts[rec.id] || {};
-  const activeMode = draft.mode || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+  const defaultIsTransfer = canDefaultRecordToTransfer(rec, wallets);
+  const activeMode = draft.mode || (defaultIsTransfer ? 'transfer' : 'category');
   const noteValue = draft.note ?? '';
   const rawSourceText = rec.cleanNote || rec.rawNote || rec.rawBody || '';
 
@@ -1157,7 +1164,7 @@ function resolveReviewContext(rec, overrideDraft = null) {
   if (!targetValue) {
     if (activeMode === 'transfer') {
       targetValue =
-        rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+        rec.suggestedTargetWalletId && otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
           ? `wallet:${rec.suggestedTargetWalletId}`
           : otherWallets[0]
             ? `wallet:${otherWallets[0].id}`
@@ -1190,37 +1197,113 @@ function resolveReviewContext(rec, overrideDraft = null) {
     targetValue,
     autoMatched,
     manualCategoryOverride: Boolean(draft.manualCategoryOverride),
+    hasUserManuallySelectedType: Boolean(draft.hasUserManuallySelectedType),
   };
 }
 
 function patchReviewCardFromInput(card, rec, nextNote) {
   if (!rec || !state.snapshot) return;
   const lang = state.snapshot.settings?.language || 'vi';
+  const categories = state.snapshot.categories || [];
+  const wallets = state.snapshot.wallets || [];
   const idbRules = state.snapshot.rules || state.snapshot.categoryRules || [];
   const prev = state.reviewDrafts[rec.id] || {};
   const ctx = resolveReviewContext(rec, { ...prev, note: nextNote });
-  const draft = {
-    ...prev,
-    mode: ctx.activeMode,
-    note: nextNote,
-    targetValue: prev.targetValue || ctx.targetValue,
-    manualCategoryOverride: Boolean(prev.manualCategoryOverride),
-    autoMatched: prev.autoMatched,
-  };
+  const rawSourceText = rec.cleanNote || rec.rawNote || rec.rawBody || '';
+  const defaultIsTransfer = canDefaultRecordToTransfer(rec, wallets);
+  const defaultMode = defaultIsTransfer ? 'transfer' : 'category';
+  const prevMode = prev.mode || ctx.activeMode || defaultMode;
+  const hasManualType = Boolean(prev.hasUserManuallySelectedType);
 
-  if (ctx.activeMode === 'category' && !draft.manualCategoryOverride) {
+  let nextMode = prevMode;
+  let nextTarget = prev.targetValue || ctx.targetValue;
+  let manualCategoryOverride = Boolean(prev.manualCategoryOverride);
+  let autoMatched = Boolean(prev.autoMatched);
+
+  if (!hasManualType) {
+    const transferIntent = detectNoteTransferIntent(nextNote, wallets, rec.walletId);
+    if (transferIntent.isTransferIntent) {
+      nextMode = 'transfer';
+      nextTarget = transferIntent.targetWalletId ? `wallet:${transferIntent.targetWalletId}` : '';
+      manualCategoryOverride = false;
+      autoMatched = false;
+    } else {
+      const noteOnlySmart = smartCategorize({
+        note: nextNote,
+        rawText: '',
+        type: ctx.txType,
+        categories,
+        idbRules,
+      });
+
+      if (noteOnlySmart.matched && noteOnlySmart.categoryId) {
+        nextMode = 'category';
+        if (!manualCategoryOverride || prevMode === 'transfer') {
+          nextTarget = `cat:${noteOnlySmart.categoryId}`;
+          manualCategoryOverride = false;
+          autoMatched = true;
+        }
+      } else if (!String(nextNote || '').trim() && defaultMode === 'transfer') {
+        const otherWallets = wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
+        const validSuggestedId =
+          rec.suggestedTargetWalletId && otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
+            ? rec.suggestedTargetWalletId
+            : otherWallets[0]?.id || '';
+        nextMode = 'transfer';
+        nextTarget = validSuggestedId ? `wallet:${validSuggestedId}` : '';
+        manualCategoryOverride = false;
+        autoMatched = false;
+      } else if (defaultMode === 'category' && prevMode === 'transfer') {
+        nextMode = 'category';
+        manualCategoryOverride = false;
+        const smartRes = smartCategorize({
+          note: nextNote,
+          rawText: rawSourceText,
+          type: ctx.txType,
+          categories,
+          idbRules,
+        });
+        const compatibleCats = categories.filter((c) => c.type === ctx.txType);
+        const catId = smartRes.categoryId || rec.suggestedCategoryId || compatibleCats[0]?.id || '';
+        nextTarget = catId ? `cat:${catId}` : '';
+        autoMatched = Boolean(smartRes.matched);
+      } else if (nextMode === 'category' && !manualCategoryOverride) {
+        const smartRes = smartCategorize({
+          note: nextNote,
+          rawText: rawSourceText,
+          type: ctx.txType,
+          categories,
+          idbRules,
+        });
+        if (smartRes.categoryId) {
+          nextTarget = `cat:${smartRes.categoryId}`;
+        }
+        autoMatched = Boolean(smartRes.matched);
+      }
+    }
+  } else if (nextMode === 'category' && !manualCategoryOverride) {
     const smartRes = smartCategorize({
       note: nextNote,
-      rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+      rawText: rawSourceText,
       type: ctx.txType,
-      categories: state.snapshot.categories,
+      categories,
       idbRules,
     });
     if (smartRes.categoryId) {
-      draft.targetValue = `cat:${smartRes.categoryId}`;
+      nextTarget = `cat:${smartRes.categoryId}`;
     }
-    draft.autoMatched = Boolean(smartRes.matched);
+    autoMatched = Boolean(smartRes.matched);
   }
+
+  const draft = {
+    ...prev,
+    mode: nextMode,
+    note: nextNote,
+    targetValue: nextTarget,
+    manualCategoryOverride,
+    autoMatched,
+    hasUserManuallySelectedType: hasManualType,
+  };
 
   state.reviewDrafts[rec.id] = draft;
 
@@ -1231,11 +1314,40 @@ function patchReviewCardFromInput(card, rec, nextNote) {
     btn.classList.toggle('active', Boolean(normNote && normNote === normalizeVietnamese(tag)));
   });
 
-  if (ctx.activeMode === 'category') {
-    const chip = card.querySelector('[data-role="review-cat-chip"]');
-    if (chip) {
+  const modeChip = card.querySelector('[data-role="review-mode-chip"]');
+  if (modeChip) {
+    const modeLabel =
+      nextMode === 'transfer'
+        ? t(lang, 'typeTransfer')
+        : rec.direction === 'in'
+          ? t(lang, 'typeIncome')
+          : t(lang, 'typeExpense');
+    const modeSpan = modeChip.querySelector('span');
+    if (modeSpan) modeSpan.textContent = modeLabel;
+  }
+
+  const transferBadge = card.querySelector('[data-role="review-transfer-badge"]');
+  if (transferBadge) {
+    transferBadge.classList.toggle('is-hidden', nextMode !== 'transfer');
+  }
+
+  const chip = card.querySelector('[data-role="review-cat-chip"]');
+  if (chip) {
+    if (nextMode === 'transfer') {
+      const targetWalletId = draft.targetValue?.startsWith('wallet:') ? draft.targetValue.slice(7) : '';
+      const selectedTargetWallet = wallets.find((w) => w.id === targetWalletId) || null;
+      chip.setAttribute('data-auto', 'false');
+      chip.innerHTML = renderReviewCatChipInner({
+        lang,
+        activeMode: 'transfer',
+        selectedCat: null,
+        selectedTargetWallet,
+        isAutoMatched: false,
+      });
+    } else {
       const catId = draft.targetValue?.startsWith('cat:') ? draft.targetValue.slice(4) : '';
-      const selectedCat = state.snapshot.categories.find((c) => c.id === catId) || null;
+      const compatibleCats = categories.filter((c) => c.type === ctx.txType);
+      const selectedCat = categories.find((c) => c.id === catId) || compatibleCats[0] || null;
       const isAuto = Boolean(draft.autoMatched && !draft.manualCategoryOverride);
       chip.setAttribute('data-auto', isAuto ? 'true' : 'false');
       chip.innerHTML = renderReviewCatChipInner({
@@ -1251,19 +1363,19 @@ function patchReviewCardFromInput(card, rec, nextNote) {
   const splitBanner = card.querySelector('[data-role="review-split-banner"]');
   if (splitBanner) {
     const parsedSplit =
-      ctx.activeMode !== 'transfer'
+      nextMode !== 'transfer'
         ? parseItemizedNote(nextNote, rec.amount, {
             type: ctx.txType,
-            categories: state.snapshot.categories,
+            categories,
             idbRules,
-            rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
+            rawText: rawSourceText,
           })
         : { detected: false };
     splitBanner.innerHTML = renderReviewSplitBannerInner(parsedSplit, rec.id, lang);
     splitBanner.classList.toggle('is-hidden', !parsedSplit.detected);
     const manualSplitChip = card.querySelector('.review-chip-btn--split');
     if (manualSplitChip) {
-      manualSplitChip.classList.toggle('is-hidden', Boolean(parsedSplit.detected));
+      manualSplitChip.classList.toggle('is-hidden', nextMode === 'transfer' || Boolean(parsedSplit.detected));
     }
   }
 }
@@ -2770,7 +2882,7 @@ document.addEventListener('click', async (e) => {
       if (nextMode === 'transfer') {
         const otherWallets = state.snapshot.wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
         const targetId =
-          rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+          rec.suggestedTargetWalletId && otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
             ? rec.suggestedTargetWalletId
             : otherWallets[0]?.id || '';
         nextTarget = targetId ? `wallet:${targetId}` : '';
@@ -2780,7 +2892,7 @@ document.addEventListener('click', async (e) => {
           rawText: rec.cleanNote || rec.rawNote || rec.rawBody || '',
           type: ctx.txType,
           categories: state.snapshot.categories,
-          idbRules: state.snapshot.categoryRules || [],
+          idbRules: state.snapshot.rules || state.snapshot.categoryRules || [],
         });
         const catId = smartRes.categoryId || rec.suggestedCategoryId || '';
         nextTarget = catId ? `cat:${catId}` : '';
@@ -2792,6 +2904,7 @@ document.addEventListener('click', async (e) => {
         targetValue: nextTarget,
         manualCategoryOverride: false,
         autoMatched,
+        hasUserManuallySelectedType: true,
       };
       closeWalletSheet();
     }
@@ -2808,6 +2921,7 @@ document.addEventListener('click', async (e) => {
         targetValue: nextTarget,
         manualCategoryOverride: nextMode === 'category',
         autoMatched: false,
+        hasUserManuallySelectedType: Boolean(prev.hasUserManuallySelectedType),
       };
       closeWalletSheet();
     }
@@ -3581,7 +3695,7 @@ document.addEventListener('change', async (e) => {
       if (nextMode === 'transfer') {
         const otherWallets = state.snapshot.wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
         const targetId =
-          rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+          rec.suggestedTargetWalletId && otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
             ? rec.suggestedTargetWalletId
             : otherWallets[0]?.id || '';
         nextTarget = targetId ? `wallet:${targetId}` : '';
@@ -3591,10 +3705,17 @@ document.addEventListener('change', async (e) => {
         const catId = rec.suggestedCategoryId || compatibleCats[0]?.id || '';
         nextTarget = catId ? `cat:${catId}` : '';
       }
-      state.reviewDrafts[id] = { ...prevDraft, note: noteVal, mode: nextMode, targetValue: nextTarget };
+      state.reviewDrafts[id] = {
+        ...prevDraft,
+        note: noteVal,
+        mode: nextMode,
+        targetValue: nextTarget,
+        hasUserManuallySelectedType: true,
+      };
       renderShell();
     } else {
-      const modeVal = card.querySelector('[data-field="mode"]')?.value || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+      const defaultIsTransfer = canDefaultRecordToTransfer(rec, state.snapshot?.wallets || []);
+      const modeVal = card.querySelector('[data-field="mode"]')?.value || (defaultIsTransfer ? 'transfer' : 'category');
       state.reviewDrafts[id] = { ...prevDraft, note: noteVal, mode: modeVal, targetValue: e.target.value };
       renderShell();
     }

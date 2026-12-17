@@ -3,6 +3,7 @@ import { t } from '../lib/i18n/dictionaries.js';
 import { toDateKey } from '../lib/ledger/balances.js';
 import { deduplicatePendingRecords } from '../lib/parsers/bank-notifications.js';
 import { parseItemizedNote } from '../lib/parsers/itemized-note.js';
+import { canDefaultRecordToTransfer } from '../lib/parsers/transfer-matcher.js';
 import {
   cleanBankMemo,
   getQuickNoteTags,
@@ -188,7 +189,8 @@ export function renderReviewView(state) {
                         const isRawOpen = expandedRawIds.has(rec.id);
 
                         const draft = reviewDrafts[rec.id] || {};
-                        const activeMode = draft.mode || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+                        const defaultIsTransfer = canDefaultRecordToTransfer(rec, snapshot.wallets);
+                        const activeMode = draft.mode || (defaultIsTransfer ? 'transfer' : 'category');
                         const noteValue = draft.note ?? '';
                         const rawSourceText = rec.cleanNote || rec.rawNote || rec.rawBody || '';
                         const cleanedMemo = cleanBankMemo(rawSourceText) || rec.cleanNote || '';
@@ -199,7 +201,8 @@ export function renderReviewView(state) {
                         if (!selectedTarget) {
                           if (activeMode === 'transfer') {
                             selectedTarget =
-                              rec.suggestedTargetWalletId && rec.suggestedTargetWalletId !== rec.walletId
+                              rec.suggestedTargetWalletId &&
+                              otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
                                 ? `wallet:${rec.suggestedTargetWalletId}`
                                 : otherWallets[0]
                                   ? `wallet:${otherWallets[0].id}`
@@ -304,8 +307,8 @@ export function renderReviewView(state) {
                             }
 
                             ${
-                              rec.isSuggestedTransfer && targetWallet
-                                ? `<div class="badge badge-transfer" style="align-self:flex-start;">
+                              defaultIsTransfer && targetWallet
+                                ? `<div class="badge badge-transfer${activeMode !== 'transfer' ? ' is-hidden' : ''}" data-role="review-transfer-badge" style="align-self:flex-start;">
                                     ${icon('arrows', 12)}
                                     <span>${
                                       rec.direction === 'out'
@@ -364,6 +367,7 @@ export function renderReviewView(state) {
                                         class="review-chip-btn"
                                         data-action="open-review-mode-picker"
                                         data-record-id="${escapeHtml(rec.id)}"
+                                        data-role="review-mode-chip"
                                         aria-haspopup="dialog"
                                       >
                                         <span>${escapeHtml(modeLabel)}</span>
@@ -386,20 +390,16 @@ export function renderReviewView(state) {
                                           isAutoMatched,
                                         })}
                                       </button>
-                                      ${
-                                        activeMode !== 'transfer'
-                                          ? `<button
-                                              type="button"
-                                              class="review-chip-btn review-chip-btn--split${itemized.detected ? ' is-hidden' : ''}"
-                                              data-action="open-split-review"
-                                              data-record-id="${escapeHtml(rec.id)}"
-                                              aria-haspopup="dialog"
-                                            >
-                                              ${icon('scissors', 13)}
-                                              <span>${escapeHtml(t(lang, 'splitBillBtn'))}</span>
-                                            </button>`
-                                          : ''
-                                      }
+                                      <button
+                                        type="button"
+                                        class="review-chip-btn review-chip-btn--split${activeMode === 'transfer' || itemized.detected ? ' is-hidden' : ''}"
+                                        data-action="open-split-review"
+                                        data-record-id="${escapeHtml(rec.id)}"
+                                        aria-haspopup="dialog"
+                                      >
+                                        ${icon('scissors', 13)}
+                                        <span>${escapeHtml(t(lang, 'splitBillBtn'))}</span>
+                                      </button>
                                     </div>
 
                                     <div class="review-action-group">
@@ -449,13 +449,18 @@ export function renderReviewPickerSheet(state) {
 
   const txType = rec.direction === 'in' ? 'income' : 'expense';
   const draft = reviewDrafts[rec.id] || {};
-  const activeMode = draft.mode || (rec.isSuggestedTransfer ? 'transfer' : 'category');
+  const defaultIsTransfer = canDefaultRecordToTransfer(rec, snapshot.wallets);
+  const activeMode = draft.mode || (defaultIsTransfer ? 'transfer' : 'category');
   const otherWallets = snapshot.wallets.filter((w) => w.id !== rec.walletId && !w.isArchived);
   const compatibleCats = snapshot.categories.filter((c) => c.type === txType);
+  const validSuggestedTarget =
+    rec.suggestedTargetWalletId && otherWallets.some((w) => w.id === rec.suggestedTargetWalletId)
+      ? rec.suggestedTargetWalletId
+      : otherWallets[0]?.id || '';
   const currentTarget =
     draft.targetValue ||
     (activeMode === 'transfer'
-      ? `wallet:${rec.suggestedTargetWalletId || otherWallets[0]?.id || ''}`
+      ? `wallet:${validSuggestedTarget}`
       : `cat:${rec.suggestedCategoryId || compatibleCats[0]?.id || ''}`);
 
   if (reviewPicker.kind === 'mode') {

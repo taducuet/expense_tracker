@@ -6,7 +6,11 @@ import {
   isDuplicateRecordMatch,
   parseBankNotification,
 } from '../src/lib/parsers/bank-notifications.js';
-import { detectSingleSidedTransfer, findPairedTransferRecord } from '../src/lib/parsers/transfer-matcher.js';
+import {
+  canDefaultRecordToTransfer,
+  detectSingleSidedTransfer,
+  findPairedTransferRecord,
+} from '../src/lib/parsers/transfer-matcher.js';
 import {
   buildSplitTransactionsPayload,
   formatSplitItemNote,
@@ -42,6 +46,7 @@ import {
 import {
   cleanBankMemo,
   clearLearnedKeywords,
+  detectNoteTransferIntent,
   getQuickNoteTags,
   learnCategorization,
   loadLearnedKeywords,
@@ -95,7 +100,13 @@ await test('BIDV exact notification parsing & single-sided MoMo transfer hint', 
   assertEqual(parsed.amount, 600000);
   assertEqual(parsed.balanceAfter, 22630);
   assertEqual(parsed.occurredAt, '2026-11-29T18:17:00+07:00');
-  const hint = detectSingleSidedTransfer({ ...parsed, rawBody: bidvSample });
+  const missingWalletHint = detectSingleSidedTransfer({ ...parsed, rawBody: bidvSample }, [DEFAULT_WALLETS[0]]);
+  assertEqual(missingWalletHint.isSuggestedTransfer, false);
+  assertEqual(missingWalletHint.suggestedTargetWalletId, null);
+  const hint = detectSingleSidedTransfer(
+    { ...parsed, rawBody: bidvSample },
+    [DEFAULT_WALLETS[0], DEFAULT_WALLETS[4]]
+  );
   assertEqual(hint.isSuggestedTransfer, true);
   assertEqual(hint.suggestedTargetWalletId, 'wallet_momo');
 });
@@ -385,7 +396,11 @@ await test('Real VCB Digibank & BIDV SmartBanking push notifications parse & pai
   assertEqual(realBidv.balanceAfter, 20630);
   assertEqual(realBidv.occurredAt, '2026-12-07T10:02:00+07:00');
 
-  const singleHint = detectSingleSidedTransfer({ ...realBidv, rawBody: bidvBody });
+  const vcbWithMask = { ...DEFAULT_WALLETS[1], accountMask: '9973267521' };
+  const singleHint = detectSingleSidedTransfer(
+    { ...realBidv, rawBody: bidvBody },
+    [DEFAULT_WALLETS[0], vcbWithMask]
+  );
   assertEqual(singleHint.isSuggestedTransfer, true);
   assertEqual(singleHint.suggestedTargetWalletId, 'wallet_vcb');
 
@@ -1443,6 +1458,158 @@ await test('approveNotificationRecordSplit & splitExistingTransaction keep balan
   if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
     indexedDB.deleteDatabase(dbName);
   }
+});
+
+// 27. False-positive "Chuyển ví" prevention & strict self-transfer gating
+await test('Prevent false-positive Chuyển ví on external Chuyen tien / Techcombank alerts', async () => {
+  const extTcbSms = [
+    'Thời gian giao dịch: 20:05 17/12/2026',
+    'Tài khoản thanh toán: 2152863578',
+    'Số tiền GD: -425,000 VND',
+    'Số dư cuối: 22,050,663 VND',
+    'Nội dung giao dịch: TA MINH DUC, tai Techcombank - Chuyen tien',
+  ].join('\n');
+
+  const parsed = parseBankNotification({ app: 'SmartBanking', title: 'SmartBanking', body: extTcbSms });
+  assert(parsed !== null, 'External Techcombank BIDV SMS should parse');
+  assertEqual(parsed.walletId, 'wallet_bidv');
+  assertEqual(parsed.amount, 425000);
+  assertEqual(parsed.direction, 'out');
+
+  const activeWalletsWithOtherMask = [
+    DEFAULT_WALLETS[0],
+    { ...DEFAULT_WALLETS[2], accountMask: '190011223344' },
+    DEFAULT_WALLETS[4],
+  ];
+  const extHint = detectSingleSidedTransfer({ ...parsed, rawBody: extTcbSms }, activeWalletsWithOtherMask);
+  assertEqual(extHint.isSuggestedTransfer, false);
+  assertEqual(extHint.suggestedTargetWalletId, null);
+
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: null },
+      activeWalletsWithOtherMask
+    ),
+    false
+  );
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: '' },
+      activeWalletsWithOtherMask
+    ),
+    false
+  );
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: 'wallet_missing' },
+      activeWalletsWithOtherMask
+    ),
+    false
+  );
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: 'wallet_momo' },
+      [DEFAULT_WALLETS[0], { ...DEFAULT_WALLETS[4], isArchived: true }]
+    ),
+    false
+  );
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: 'wallet_bidv' },
+      activeWalletsWithOtherMask
+    ),
+    false
+  );
+  assertEqual(
+    canDefaultRecordToTransfer(
+      { walletId: 'wallet_bidv', isSuggestedTransfer: true, suggestedTargetWalletId: 'wallet_momo' },
+      activeWalletsWithOtherMask
+    ),
+    true
+  );
+
+  const momoTopupSms =
+    'TK 215xxx3578 tai BIDV -200,000VND vao 20:10 17/12/2026. So du:21,850,663VND. ND: Nap vi MoMo';
+  const parsedMomo = parseBankNotification({ app: 'SmartBanking', body: momoTopupSms });
+  assert(parsedMomo !== null);
+  const momoActiveHint = detectSingleSidedTransfer(
+    { ...parsedMomo, rawBody: momoTopupSms },
+    [DEFAULT_WALLETS[0], DEFAULT_WALLETS[4]]
+  );
+  assertEqual(momoActiveHint.isSuggestedTransfer, true);
+  assertEqual(momoActiveHint.suggestedTargetWalletId, 'wallet_momo');
+
+  const momoArchivedHint = detectSingleSidedTransfer(
+    { ...parsedMomo, rawBody: momoTopupSms },
+    [DEFAULT_WALLETS[0], { ...DEFAULT_WALLETS[4], isArchived: true }]
+  );
+  assertEqual(momoArchivedHint.isSuggestedTransfer, false);
+  assertEqual(momoArchivedHint.suggestedTargetWalletId, null);
+
+  const dbName = `iet_no_false_transfer_${Date.now()}`;
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  const ing = await store.ingestRawNotification({ app: 'SmartBanking', body: extTcbSms });
+  assertEqual(ing.status, 'created');
+  assertEqual(ing.record.isSuggestedTransfer, false);
+  assertEqual(ing.record.suggestedTargetWalletId, null);
+
+  const approvedTx = await store.approveNotificationRecord(ing.record.id);
+  assert(approvedTx !== null, 'Should approve external SMS cleanly without throwing');
+  assertEqual(approvedTx.type, 'expense');
+  assertEqual(approvedTx.walletId, 'wallet_bidv');
+  assertEqual(approvedTx.amount, 425000);
+
+  store.db?.close();
+  if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
+    indexedDB.deleteDatabase(dbName);
+  }
+});
+
+// 28. Shopping / home keywords & explicit note transfer intent
+await test('Shopping/home Vietnamese keywords & explicit note transfer intent', () => {
+  clearLearnedKeywords();
+
+  for (const kw of ['Mua chăn', 'chăn', 'ga', 'gối', 'nệm', 'đồ dùng', 'gia dụng']) {
+    const res = smartCategorize({ note: kw, type: 'expense', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_shopping', `Expected cat_shopping for "${kw}"`);
+  }
+
+  for (const kw of ['trọ', 'tiền trọ']) {
+    const res = smartCategorize({ note: kw, type: 'expense', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_housing', `Expected cat_housing for "${kw}"`);
+  }
+
+  for (const kw of ['trứng gà', 'gà rán']) {
+    const res = smartCategorize({ note: kw, type: 'expense', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_food', `Expected cat_food for "${kw}"`);
+  }
+
+  const intentTransfer = detectNoteTransferIntent('chuyển ví', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(intentTransfer.isTransferIntent, true);
+
+  const intentMomo = detectNoteTransferIntent('nạp momo', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(intentMomo.isTransferIntent, true);
+  assertEqual(intentMomo.targetWalletId, 'wallet_momo');
+
+  const intentCash = detectNoteTransferIntent('rút tiền mặt', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(intentCash.isTransferIntent, true);
+  assertEqual(intentCash.targetWalletId, 'wallet_cash');
+
+  const intentTcb = detectNoteTransferIntent('chuyển sang techcombank', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(intentTcb.isTransferIntent, true);
+  assertEqual(intentTcb.targetWalletId, 'wallet_tcb');
+
+  const nonIntentShopping = detectNoteTransferIntent('Mua chăn', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(nonIntentShopping.isTransferIntent, false);
+  assertEqual(nonIntentShopping.targetWalletId, null);
+
+  const nonIntentPhrase = detectNoteTransferIntent('Chuyển tiền mua chăn', DEFAULT_WALLETS, 'wallet_bidv');
+  assertEqual(nonIntentPhrase.isTransferIntent, false);
+  assertEqual(nonIntentPhrase.targetWalletId, null);
 });
 
 const passed = results.filter((r) => r.ok).length;
