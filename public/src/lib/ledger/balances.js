@@ -365,3 +365,126 @@ export function buildDailyReminderSnapshot(snapshot, options = {}) {
     hideBalance: Boolean(snapshot?.settings?.hideBalances),
   };
 }
+
+/**
+ * Compute wallet-specific monthly cashflow (including transfer inflow/outflow),
+ * top 4 expense categories, and chronologically sorted transaction entries.
+ * @param {string} walletId
+ * @param {Array<object>} [transactions=[]]
+ * @param {Array<object>} [categories=[]]
+ * @param {string} monthKey
+ */
+export function computeWalletMonthlyDetail(walletId, transactions = [], categories = [], monthKey) {
+  if (!walletId) {
+    return {
+      walletId: '',
+      monthKey: monthKey || '',
+      income: 0,
+      expense: 0,
+      net: 0,
+      expenseOnlyTotal: 0,
+      transferIn: 0,
+      transferOut: 0,
+      topCategories: [],
+      entries: [],
+    };
+  }
+
+  const walletMonthTxs = (Array.isArray(transactions) ? transactions : [])
+    .filter(
+      (tx) =>
+        tx &&
+        toMonthKey(tx.occurredAt) === monthKey &&
+        (tx.walletId === walletId || (tx.type === 'transfer' && tx.toWalletId === walletId))
+    )
+    .sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')));
+
+  let income = 0;
+  let expense = 0;
+  let expenseOnlyTotal = 0;
+  let transferIn = 0;
+  let transferOut = 0;
+  const byExpenseCategory = new Map();
+  const entries = [];
+
+  for (const tx of walletMonthTxs) {
+    const amt = Math.round(Number(tx.amount) || 0);
+    if (tx.type === 'income' && tx.walletId === walletId) {
+      income += amt;
+      entries.push({
+        tx,
+        flowDirection: 'in',
+        signedAmount: amt,
+        isTransferOut: false,
+        isTransferIn: false,
+      });
+    } else if (tx.type === 'expense' && tx.walletId === walletId) {
+      expense += amt;
+      expenseOnlyTotal += amt;
+      const catId = tx.categoryId || 'cat_other_exp';
+      byExpenseCategory.set(catId, (byExpenseCategory.get(catId) || 0) + amt);
+      entries.push({
+        tx,
+        flowDirection: 'out',
+        signedAmount: -amt,
+        isTransferOut: false,
+        isTransferIn: false,
+      });
+    } else if (tx.type === 'transfer') {
+      if (tx.walletId === walletId && tx.toWalletId !== walletId) {
+        expense += amt;
+        transferOut += amt;
+        entries.push({
+          tx,
+          flowDirection: 'out',
+          signedAmount: -amt,
+          isTransferOut: true,
+          isTransferIn: false,
+        });
+      } else if (tx.toWalletId === walletId && tx.walletId !== walletId) {
+        income += amt;
+        transferIn += amt;
+        entries.push({
+          tx,
+          flowDirection: 'in',
+          signedAmount: amt,
+          isTransferOut: false,
+          isTransferIn: true,
+        });
+      }
+    }
+  }
+
+  const catMap = new Map((Array.isArray(categories) ? categories : []).map((c) => [c.id, c]));
+  const topCategories = Array.from(byExpenseCategory.entries())
+    .map(([catId, amount]) => {
+      const category = catMap.get(catId) || {
+        id: catId,
+        type: 'expense',
+        nameVi: 'Chi khác',
+        nameEn: 'Other Expense',
+        icon: 'tag',
+        color: '#64748B',
+      };
+      return {
+        category,
+        amount,
+        pct: expenseOnlyTotal > 0 ? Math.round((amount / expenseOnlyTotal) * 100) : 0,
+      };
+    })
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 4);
+
+  return {
+    walletId,
+    monthKey,
+    income,
+    expense,
+    net: income - expense,
+    expenseOnlyTotal,
+    transferIn,
+    transferOut,
+    topCategories,
+    entries,
+  };
+}

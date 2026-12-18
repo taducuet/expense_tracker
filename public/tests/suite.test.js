@@ -28,6 +28,7 @@ import {
   buildDailyReminderSnapshot,
   buildMonthlyCalendarGrid,
   computeWalletSummaries,
+  computeWalletMonthlyDetail,
   computeCashflowSummary,
   computeBudgetProgress,
   computeMonthOverMonth,
@@ -37,6 +38,7 @@ import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
 import { flushSupabaseOutbox, mapOutboxRecordToSupabase } from '../src/lib/db/sync-engine.js';
 import { isAndroidApp, getAndroidStatus, consumeAndroidNotifications } from '../src/lib/native/android-bridge.js';
 import { renderCategoryIcon, renderWalletIcon } from '../src/ui/entity-icons.js';
+import { formatWalletTransferTitle } from '../src/ui/wallet-detail-sheet.js';
 import {
   parseCurrencyValue,
   formatCurrencyInput,
@@ -1610,6 +1612,95 @@ await test('Shopping/home Vietnamese keywords & explicit note transfer intent', 
   const nonIntentPhrase = detectNoteTransferIntent('Chuyển tiền mua chăn', DEFAULT_WALLETS, 'wallet_bidv');
   assertEqual(nonIntentPhrase.isTransferIntent, false);
   assertEqual(nonIntentPhrase.targetWalletId, null);
+});
+
+// 29. Wallet Detail monthly cashflow, transfer directionality & top expense categories
+await test('Wallet-specific monthly detail cashflow, transfer inflow/outflow & top expense categories', () => {
+  const txs = [
+    { id: 't1', type: 'income', amount: 10_000_000, walletId: 'wallet_bidv', categoryId: 'cat_salary', occurredAt: '2026-12-05T09:00:00+07:00' },
+    { id: 't2', type: 'expense', amount: 300_000, walletId: 'wallet_bidv', categoryId: 'cat_food', occurredAt: '2026-12-10T12:00:00+07:00' },
+    { id: 't3', type: 'expense', amount: 100_000, walletId: 'wallet_bidv', categoryId: 'cat_food', occurredAt: '2026-12-11T19:00:00+07:00' },
+    { id: 't4', type: 'expense', amount: 250_000, walletId: 'wallet_bidv', categoryId: 'cat_shopping', occurredAt: '2026-12-12T15:00:00+07:00' },
+    { id: 't5', type: 'expense', amount: 150_000, walletId: 'wallet_bidv', categoryId: 'cat_transport', occurredAt: '2026-12-13T08:00:00+07:00' },
+    { id: 't6', type: 'expense', amount: 120_000, walletId: 'wallet_bidv', categoryId: 'cat_bills', occurredAt: '2026-12-14T08:00:00+07:00' },
+    { id: 't7', type: 'expense', amount: 80_000, walletId: 'wallet_bidv', categoryId: 'cat_health', occurredAt: '2026-12-15T08:00:00+07:00' },
+    // Outgoing transfer from BIDV to MoMo -> BIDV outflow, MoMo inflow, excluded from topCategories
+    {
+      id: 't8',
+      type: 'transfer',
+      amount: 40_000,
+      walletId: 'wallet_bidv',
+      toWalletId: 'wallet_momo',
+      categoryId: null,
+      note: 'TKThe :970422921389830',
+      occurredAt: '2026-12-18T17:27:00+07:00',
+    },
+    // Incoming transfer from Cash to BIDV -> BIDV inflow
+    {
+      id: 't9',
+      type: 'transfer',
+      amount: 500_000,
+      walletId: 'wallet_cash',
+      toWalletId: 'wallet_bidv',
+      categoryId: null,
+      note: 'Nộp tiền mặt',
+      occurredAt: '2026-12-16T10:00:00+07:00',
+    },
+    // Out-of-month transaction -> must be excluded
+    {
+      id: 't10',
+      type: 'expense',
+      amount: 999_000,
+      walletId: 'wallet_bidv',
+      categoryId: 'cat_food',
+      occurredAt: '2026-11-28T10:00:00+07:00',
+    },
+  ];
+
+  const bidv = computeWalletMonthlyDetail('wallet_bidv', txs, DEFAULT_CATEGORIES, '2026-12');
+  assertEqual(bidv.income, 10_500_000);
+  assertEqual(bidv.expense, 1_040_000);
+  assertEqual(bidv.net, 9_460_000);
+  assertEqual(bidv.expenseOnlyTotal, 1_000_000);
+  assertEqual(bidv.transferIn, 500_000);
+  assertEqual(bidv.transferOut, 40_000);
+  assertEqual(bidv.entries.length, 9);
+  assertEqual(bidv.topCategories.length, 4);
+  assertEqual(bidv.topCategories[0].category.id, 'cat_food');
+  assertEqual(bidv.topCategories[0].amount, 400_000);
+  assertEqual(bidv.topCategories[0].pct, 40);
+  assertEqual(bidv.topCategories[1].category.id, 'cat_shopping');
+  assertEqual(bidv.topCategories[1].pct, 25);
+  assertEqual(bidv.topCategories[2].category.id, 'cat_transport');
+  assertEqual(bidv.topCategories[2].pct, 15);
+  assertEqual(bidv.topCategories[3].category.id, 'cat_bills');
+  assertEqual(bidv.topCategories[3].pct, 12);
+
+  const bidvOutEntry = bidv.entries.find((e) => e.tx.id === 't8');
+  assertEqual(bidvOutEntry.flowDirection, 'out');
+  assertEqual(bidvOutEntry.signedAmount, -40_000);
+  assertEqual(bidvOutEntry.isTransferOut, true);
+
+  const bidvInEntry = bidv.entries.find((e) => e.tx.id === 't9');
+  assertEqual(bidvInEntry.flowDirection, 'in');
+  assertEqual(bidvInEntry.signedAmount, 500_000);
+  assertEqual(bidvInEntry.isTransferIn, true);
+
+  const momo = computeWalletMonthlyDetail('wallet_momo', txs, DEFAULT_CATEGORIES, '2026-12');
+  assertEqual(momo.income, 40_000);
+  assertEqual(momo.expense, 0);
+  assertEqual(momo.net, 40_000);
+  assertEqual(momo.transferIn, 40_000);
+  assertEqual(momo.topCategories.length, 0);
+  assertEqual(momo.entries.length, 1);
+  assertEqual(momo.entries[0].flowDirection, 'in');
+  assertEqual(momo.entries[0].signedAmount, 40_000);
+
+  const walletMap = new Map(DEFAULT_WALLETS.map((w) => [w.id, w]));
+  assertEqual(formatWalletTransferTitle(txs[7], 'wallet_bidv', walletMap, 'vi'), 'Chuyển đến MoMo');
+  assertEqual(formatWalletTransferTitle(txs[7], 'wallet_bidv', walletMap, 'en'), 'Transfer to MoMo');
+  assertEqual(formatWalletTransferTitle(txs[7], 'wallet_momo', walletMap, 'vi'), 'Nhận từ BIDV');
+  assertEqual(formatWalletTransferTitle(txs[7], 'wallet_momo', walletMap, 'en'), 'Received from BIDV');
 });
 
 const passed = results.filter((r) => r.ok).length;

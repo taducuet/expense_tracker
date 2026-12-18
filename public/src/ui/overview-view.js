@@ -230,7 +230,14 @@ export function renderOverviewView(state) {
                 ${filteredWallets
                   .map(
                     (w) => `
-                  <article class="dash-wallet-row" data-wallet-id="${escapeHtml(w.id)}">
+                  <article
+                    class="dash-wallet-row"
+                    data-action="open-wallet-detail"
+                    data-wallet-id="${escapeHtml(w.id)}"
+                    role="button"
+                    tabindex="0"
+                    aria-label="${escapeHtml(t(lang, 'walletDetailOpenAria', { name: w.name }))}"
+                  >
                     ${renderWalletIcon(w, 34)}
                     <div class="dash-wallet-info">
                       <div class="dash-wallet-name">${escapeHtml(w.name)}</div>

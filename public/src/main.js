@@ -52,6 +52,7 @@ import { renderDataActionSheet, renderSettingsView, renderTimePickerSheet } from
 import { computeSplitBillState, renderSplitBillSheet, renderSplitCatPillInner } from './ui/split-bill-sheet.js';
 import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
+import { renderWalletDetailSheet } from './ui/wallet-detail-sheet.js';
 import {
   detectNoteTransferIntent,
   learnCategorization,
@@ -172,6 +173,11 @@ const state = {
     mode: 'reminder',
     hour: 21,
     minute: 0,
+  },
+  walletDetail: {
+    walletId: null,
+    typeFilter: 'all',
+    categoryId: null,
   },
   toast: null,
   toastTimer: null,
@@ -321,6 +327,7 @@ function syncQuickAddWallets() {
 }
 
 let shellRoot = null;
+let walletDetailDialog = null;
 let quickAddDialog = null;
 let pasteDialog = null;
 let txDetailDialog = null;
@@ -331,6 +338,7 @@ let dataSheetDialog = null;
 let timePickerDialog = null;
 let toastRoot = null;
 let lastDialogOpener = null;
+let walletDetailOpener = null;
 let lastSyncedReminderScheduleKey = null;
 
 function buildHref(route, overrides = {}) {
@@ -380,6 +388,11 @@ function ensureMount() {
   shellRoot = document.createElement('div');
   shellRoot.id = 'shell-root';
 
+  walletDetailDialog = document.createElement('dialog');
+  walletDetailDialog.id = 'wallet-detail-dialog';
+  walletDetailDialog.className = 'sheet-dialog sheet-dialog--wallet-detail';
+  walletDetailDialog.setAttribute('aria-labelledby', 'wallet-detail-title');
+
   quickAddDialog = document.createElement('dialog');
   quickAddDialog.id = 'quick-add-dialog';
   quickAddDialog.className = 'sheet-dialog';
@@ -425,6 +438,7 @@ function ensureMount() {
 
   app.append(
     shellRoot,
+    walletDetailDialog,
     quickAddDialog,
     pasteDialog,
     txDetailDialog,
@@ -535,6 +549,21 @@ function ensureMount() {
   timePickerDialog.addEventListener('click', (e) => {
     if (e.target === timePickerDialog) closeTimePicker();
   });
+
+  walletDetailDialog.addEventListener('close', () => {
+    if (state.walletDetail.walletId) {
+      const opener = walletDetailOpener;
+      walletDetailOpener = null;
+      state.walletDetail = { walletId: null, typeFilter: 'all', categoryId: null };
+      walletDetailDialog.innerHTML = '';
+      if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+        opener.focus({ preventScroll: true });
+      }
+    }
+  });
+  walletDetailDialog.addEventListener('click', (e) => {
+    if (e.target === walletDetailDialog) closeWalletDetail();
+  });
 }
 
 function restoreOpenerFocus() {
@@ -557,6 +586,7 @@ function captureFocusState(container) {
       'data-key',
       'data-tab',
       'data-type',
+      'data-filter',
       'data-wallet-id',
       'data-record-id',
       'data-tx-id',
@@ -724,6 +754,7 @@ function navigate(route, push = true) {
   state.route = route;
   state.monthMenuOpen = false;
   state.walletMenuId = null;
+  state.walletDetail = { walletId: null, typeFilter: 'all', categoryId: null };
   state.reviewPicker = null;
   state.subPicker = null;
   state.txEditDraft = null;
@@ -1087,7 +1118,80 @@ function renderMonthSheet() {
 function closeMonthMenu() {
   state.monthMenuOpen = false;
   renderShell();
+  renderWalletDetailModal();
   closeDialogWithMotion(monthDialog, restoreOpenerFocus);
+}
+
+function renderWalletDetailModal(moveInitialFocus = false) {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.walletDetail?.walletId) {
+    if (walletDetailDialog.open) walletDetailDialog.close();
+    walletDetailDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderWalletDetailSheet(effectiveState());
+  if (!html) {
+    closeWalletDetail();
+    return;
+  }
+
+  const wasOpen = walletDetailDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(walletDetailDialog) : null;
+  const prevScroll = wasOpen ? walletDetailDialog.querySelector('.wd-scroll-body') : null;
+  const prevScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+
+  walletDetailDialog.innerHTML = html;
+
+  const nextScroll = walletDetailDialog.querySelector('.wd-scroll-body');
+  if (nextScroll && prevScrollTop > 0) {
+    nextScroll.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    cancelDialogClose(walletDetailDialog);
+    walletDetailDialog.showModal();
+    const initialEl =
+      walletDetailDialog.querySelector('[data-action="close-modals"]') ||
+      walletDetailDialog.querySelector('button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(walletDetailDialog);
+    if (!moveInitialFocus) {
+      restoreFocusState(walletDetailDialog, focusSaved);
+    }
+  }
+}
+
+function openWalletDetail(walletId, openerEl = null) {
+  if (!walletId) return;
+  state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(walletDetailDialog);
+  walletDetailOpener = openerEl || (document.activeElement !== document.body ? document.activeElement : null);
+  syncVisualViewport();
+  state.walletDetail = {
+    walletId,
+    typeFilter: 'all',
+    categoryId: null,
+  };
+  renderWalletDetailModal(true);
+}
+
+function closeWalletDetail() {
+  const opener = walletDetailOpener;
+  walletDetailOpener = null;
+  state.walletDetail = {
+    walletId: null,
+    typeFilter: 'all',
+    categoryId: null,
+  };
+  closeDialogWithMotion(walletDetailDialog, () => {
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+      opener.focus({ preventScroll: true });
+    }
+  });
 }
 
 function renderWalletSheet() {
@@ -1669,13 +1773,26 @@ async function triggerSmartAiParse({ explicit = false } = {}) {
   renderQuickAddModal();
 }
 
-function openQuickAdd(openerEl = null) {
+function openQuickAdd(openerEl = null, preset = null) {
   state.monthMenuOpen = false;
   if (monthDialog?.open) monthDialog.close();
   cancelDialogClose(quickAddDialog);
   if (openerEl) lastDialogOpener = openerEl;
   else if (document.activeElement && document.activeElement !== document.body) {
     lastDialogOpener = document.activeElement;
+  }
+  if (preset && typeof preset === 'object') {
+    state.quickAdd.tab = preset.tab || 'calc';
+    state.quickAdd.type = preset.type || 'expense';
+    state.quickAdd.calcExpr = '';
+    state.quickAdd.note = '';
+    state.quickAdd.overrideCategoryId = null;
+    if (preset.walletId) {
+      state.quickAdd.walletId = preset.walletId;
+      if (state.quickAdd.toWalletId === preset.walletId) {
+        state.quickAdd.toWalletId = null;
+      }
+    }
   }
   syncQuickAddWallets();
   syncVisualViewport();
@@ -2083,6 +2200,7 @@ async function confirmSplitBill() {
 
 function renderAll() {
   renderShell();
+  renderWalletDetailModal();
   renderQuickAddModal();
   renderPasteModalDialog();
   renderTxDetailModal();
@@ -2444,6 +2562,10 @@ document.addEventListener('click', async (e) => {
       closeMonthMenu();
       return;
     }
+    if (ownerDialog === walletDetailDialog) {
+      closeWalletDetail();
+      return;
+    }
     if (state.timePicker.open) closeTimePicker();
     if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.splitBill.open) closeSplitBillModal();
@@ -2452,6 +2574,7 @@ document.addEventListener('click', async (e) => {
     if (state.selectedTxId) closeTxDetail();
     if (state.monthMenuOpen) closeMonthMenu();
     if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
+    if (state.walletDetail.walletId) closeWalletDetail();
     return;
   }
 
@@ -2467,26 +2590,32 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'pick-month') {
     state.currentMonthKey = actionEl.getAttribute('data-month') || currentIsoMonth();
     state.selectedCalendarDate = null;
+    state.walletDetail.categoryId = null;
     resetAnalyticsUiState();
     syncUrl(false);
     closeMonthMenu();
   } else if (action === 'prev-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, -1);
     state.selectedCalendarDate = null;
+    state.walletDetail.categoryId = null;
     resetAnalyticsUiState();
     syncUrl(false);
     renderShell();
+    renderWalletDetailModal();
     renderMonthSheet();
   } else if (action === 'next-month') {
     state.currentMonthKey = shiftMonth(state.currentMonthKey, 1);
     state.selectedCalendarDate = null;
+    state.walletDetail.categoryId = null;
     resetAnalyticsUiState();
     syncUrl(false);
     renderShell();
+    renderWalletDetailModal();
     renderMonthSheet();
   } else if (action === 'current-month') {
     state.currentMonthKey = currentIsoMonth();
     state.selectedCalendarDate = null;
+    state.walletDetail.categoryId = null;
     resetAnalyticsUiState();
     syncUrl(false);
     closeMonthMenu();
@@ -2798,6 +2927,7 @@ document.addEventListener('click', async (e) => {
       }, 5000),
     };
     renderShell();
+    renderWalletDetailModal();
     showToast(t(lang, 'deletedUndoToast'), {
       actionLabel: t(lang, 'undoAction'),
       actionName: 'undo-delete',
@@ -2808,6 +2938,7 @@ document.addEventListener('click', async (e) => {
       clearTimeout(state.pendingDelete.timer);
       state.pendingDelete = null;
       renderShell();
+      renderWalletDetailModal();
       showToast(t(lang, 'restoredToast'));
     }
   } else if (action === 'set-review-tab') {
@@ -2992,6 +3123,7 @@ document.addEventListener('click', async (e) => {
       (balanceInput || form.querySelector('button[type="submit"]'))?.focus();
     }
   } else if (action === 'open-wallet-menu') {
+    e.stopPropagation();
     const walletId = actionEl.getAttribute('data-wallet-id');
     if (walletId) {
       resetWalletSheetFlags();
@@ -2999,6 +3131,38 @@ document.addEventListener('click', async (e) => {
       lastDialogOpener = actionEl;
       renderWalletSheet();
     }
+  } else if (action === 'open-wallet-detail') {
+    const walletId = actionEl.getAttribute('data-wallet-id');
+    if (walletId) {
+      openWalletDetail(walletId, actionEl);
+    }
+  } else if (action === 'wallet-detail-quick-add') {
+    const walletId = actionEl.getAttribute('data-wallet-id');
+    const mode = actionEl.getAttribute('data-mode') === 'transfer' ? 'transfer' : 'expense';
+    const activeWallets = (state.snapshot?.wallets || []).filter((w) => !w.isArchived);
+    if (mode === 'transfer' && activeWallets.length < 2) {
+      showToast(t(lang, 'walletDetailNeedSecondWallet'));
+    } else if (walletId) {
+      openQuickAdd(actionEl, { walletId, type: mode, tab: 'calc' });
+    }
+  } else if (action === 'wd-set-filter') {
+    const nextFilter = actionEl.getAttribute('data-filter') || 'all';
+    state.walletDetail.typeFilter = nextFilter;
+    if (nextFilter === 'income' || nextFilter === 'transfer') {
+      state.walletDetail.categoryId = null;
+    }
+    renderWalletDetailModal();
+  } else if (action === 'wd-toggle-cat') {
+    const catId = actionEl.getAttribute('data-cat-id') || null;
+    const nextCatId = state.walletDetail.categoryId === catId ? null : catId;
+    state.walletDetail.categoryId = nextCatId;
+    if (nextCatId && (state.walletDetail.typeFilter === 'income' || state.walletDetail.typeFilter === 'transfer')) {
+      state.walletDetail.typeFilter = 'all';
+    }
+    renderWalletDetailModal();
+  } else if (action === 'wd-clear-cat') {
+    state.walletDetail.categoryId = null;
+    renderWalletDetailModal();
   } else if (action === 'remove-wallet') {
     const walletId = actionEl.getAttribute('data-wallet-id');
     const wasInMenu = Boolean(state.walletMenuId);
@@ -4002,6 +4166,16 @@ document.addEventListener('keydown', async (e) => {
     return;
   }
 
+  if (
+    (e.key === 'Enter' || e.key === ' ') &&
+    e.target?.matches?.('.dash-wallet-row[data-action="open-wallet-detail"]')
+  ) {
+    e.preventDefault();
+    const walletId = e.target.getAttribute('data-wallet-id');
+    if (walletId) openWalletDetail(walletId, e.target);
+    return;
+  }
+
   const activeTag = document.activeElement?.tagName;
   const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
 
@@ -4020,6 +4194,7 @@ document.addEventListener('keydown', async (e) => {
     !state.splitBill.open &&
     !state.showPasteModal &&
     !state.selectedTxId &&
+    !state.walletDetail.walletId &&
     !state.monthMenuOpen &&
     !hasOpenWalletSheet() &&
     !state.dataSheetMode
@@ -4147,6 +4322,10 @@ window.__handleAndroidBack = () => {
   }
   if (state.monthMenuOpen) {
     closeMonthMenu();
+    return true;
+  }
+  if (state.walletDetail.walletId) {
+    closeWalletDetail();
     return true;
   }
   if (state.route !== 'overview') {
