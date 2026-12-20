@@ -119,7 +119,7 @@ export const DEFAULT_CATEGORIES = [
   { id: 'cat_health', type: 'expense', nameVi: 'Sức khỏe', nameEn: 'Health', icon: 'heart', color: '#EF4444', sortOrder: 7, isSystem: true },
   { id: 'cat_family', type: 'expense', nameVi: 'Gia đình', nameEn: 'Family', icon: 'gift', color: '#D946EF', sortOrder: 8, isSystem: true },
   { id: 'cat_education', type: 'expense', nameVi: 'Học tập', nameEn: 'Education', icon: 'graduation', color: '#06B6D4', sortOrder: 9, isSystem: true },
-  { id: 'cat_savings', type: 'expense', nameVi: 'Tích lũy & Tiết kiệm', nameEn: 'Savings & Accumulation', icon: 'piggyBank', color: '#10B981', sortOrder: 10, isSystem: true, excludeFromExpenseReport: true },
+  { id: 'cat_savings', type: 'expense', nameVi: 'Tích lũy & Tiết kiệm', nameEn: 'Savings & Accumulation', icon: 'piggyBank', color: '#10B981', sortOrder: 10, isSystem: true, excludeFromExpenseReport: false },
   { id: 'cat_debt', type: 'expense', nameVi: 'Vay & Trả nợ', nameEn: 'Loans & Debt', icon: 'repeat', color: '#F59E0B', sortOrder: 11, isSystem: true, excludeFromExpenseReport: false },
   { id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 12, isSystem: true },
 

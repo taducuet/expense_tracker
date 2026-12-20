@@ -145,6 +145,7 @@ export class LocalLedgerStore {
       await this.seedIfEmpty();
       await this.migrateLegacyDefaultWallets();
       await this.migrateDefaultCategoriesV3();
+      await this.migrateDefaultCategoriesV4();
       await this.cleanupDuplicatePendingNotifications();
       return this;
     })();
@@ -395,6 +396,37 @@ export class LocalLedgerStore {
         ...(settings || DEFAULT_SETTINGS),
         id: 'user_settings',
         categoriesMigratedV3: true,
+        updatedAt: nowIso,
+      });
+    });
+  }
+
+  async migrateDefaultCategoriesV4() {
+    const settings = await txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings'));
+    if (settings?.categoriesMigratedV4) return;
+
+    const catSavings = await txRequest(this.db, 'categories', 'readonly', (s) => s.get('cat_savings'));
+    const nowIso = new Date().toISOString();
+    const shouldUpdateSavings = Boolean(catSavings && catSavings.excludeFromExpenseReport === true);
+    const storeNames = shouldUpdateSavings ? ['categories', 'settings'] : ['settings'];
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(storeNames, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      if (shouldUpdateSavings) {
+        tx.objectStore('categories').put({
+          ...catSavings,
+          excludeFromExpenseReport: false,
+          updatedAt: nowIso,
+        });
+      }
+      tx.objectStore('settings').put({
+        ...(settings || DEFAULT_SETTINGS),
+        id: 'user_settings',
+        categoriesMigratedV4: true,
         updatedAt: nowIso,
       });
     });

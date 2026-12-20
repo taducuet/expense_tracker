@@ -32,6 +32,7 @@ import {
   computeCashflowSummary,
   computeBudgetProgress,
   computeMonthOverMonth,
+  computeSavingsAccumulationSummary,
 } from '../src/lib/ledger/balances.js';
 import { DEFAULT_CATEGORIES, DEFAULT_CATEGORY_RULES, DEFAULT_WALLETS } from '../src/lib/db/seed.js';
 import { LocalLedgerStore } from '../src/lib/db/idb-store.js';
@@ -1723,7 +1724,7 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
   assert(Boolean(catSavings), 'DEFAULT_CATEGORIES must include cat_savings');
   assertEqual(catSavings.nameVi, 'Tích lũy & Tiết kiệm');
   assertEqual(catSavings.icon, 'piggyBank');
-  assertEqual(catSavings.excludeFromExpenseReport, true);
+  assertEqual(catSavings.excludeFromExpenseReport, false);
 
   assert(Boolean(catDebt), 'DEFAULT_CATEGORIES must include cat_debt');
   assertEqual(catDebt.nameVi, 'Vay & Trả nợ');
@@ -1778,7 +1779,8 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
   assertEqual(emptyNoteSenderRes.matched, false);
   clearLearnedKeywords();
 
-  // Verify excludeFromExpenseReport: deducts wallet balance, excluded from cashflow/budget/calendar/MoM
+  // Verify V3 + V4 migrations: cat_savings defaults to excludeFromExpenseReport: false
+  // so Tiền phường tháng 12 IS included in Tổng chi, Calendar, Budgets, and MoM by default.
   const dbName = `iet_cat_v3_mig_${Date.now()}`;
   await new Promise((resolve, reject) => {
     const req = indexedDB.open(dbName, 1);
@@ -1794,6 +1796,7 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
       tx.objectStore('categories').put({ id: 'cat_bills', type: 'expense', nameVi: 'Hóa đơn & Viễn thông', nameEn: 'Bills & Telecom', icon: 'receipt', color: '#8B5CF6', sortOrder: 4, isSystem: true });
       tx.objectStore('categories').put({ id: 'cat_family', type: 'expense', nameVi: 'Gia đình & Hiếu hỉ', nameEn: 'Family & Gifts', icon: 'gift', color: '#D946EF', sortOrder: 8, isSystem: true });
       tx.objectStore('categories').put({ id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 10, isSystem: true });
+      tx.objectStore('categories').put({ id: 'cat_savings', type: 'expense', nameVi: 'Tích lũy & Tiết kiệm', nameEn: 'Savings & Accumulation', icon: 'piggyBank', color: '#10B981', sortOrder: 10, isSystem: true, excludeFromExpenseReport: true });
       tx.objectStore('settings').put({ id: 'user_settings', language: 'vi', theme: 'dark', walletsMigratedV2: true });
       tx.oncomplete = () => {
         db.close();
@@ -1807,7 +1810,7 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
   const store = new LocalLedgerStore(dbName);
   await store.init();
   const snap = await store.getSnapshot();
-  assert(snap.categories.some((c) => c.id === 'cat_savings' && c.excludeFromExpenseReport === true), 'Migration must add cat_savings');
+  assert(snap.categories.some((c) => c.id === 'cat_savings' && c.excludeFromExpenseReport === false), 'V4 migration must set cat_savings excludeFromExpenseReport to false');
   assert(snap.categories.some((c) => c.id === 'cat_debt'), 'Migration must add cat_debt');
   assertEqual(snap.categories.find((c) => c.id === 'cat_bills').nameVi, 'Hóa đơn');
   assertEqual(snap.categories.find((c) => c.id === 'cat_family').nameVi, 'Gia đình');
@@ -1819,27 +1822,67 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
 
   const s1 = await store.getSnapshot();
   const bidvSum = computeWalletSummaries(s1.wallets, s1.transactions, s1.notificationRecords).find((w) => w.id === 'wallet_bidv');
-  assertEqual(bidvSum.approvedBalance, 15_910_663, 'Wallet balance MUST still deduct excluded category');
+  assertEqual(bidvSum.approvedBalance, 15_910_663, 'Wallet balance MUST deduct cat_savings');
 
   const cf1 = computeCashflowSummary(s1.transactions, '2026-12', s1.categories);
-  assertEqual(cf1.expense, 50_000, 'Cashflow expense must exclude cat_savings');
+  assertEqual(cf1.expense, 6_050_000, 'Cashflow expense must include cat_savings by default');
   const cal1 = buildMonthlyCalendarGrid('2026-12', s1.transactions, s1.categories);
-  assertEqual(cal1.totalExpense, 50_000, 'Calendar totalExpense must exclude cat_savings');
+  assertEqual(cal1.totalExpense, 6_050_000, 'Calendar totalExpense must include cat_savings by default');
+  assertEqual(cal1.days[19].expense, 6_050_000, 'Day 20 calendar cell must include 6,000,000 tiền phường');
   const bud1 = computeBudgetProgress([{ id: 'b1', monthKey: 'default', categoryId: null, limitAmount: 5_000_000 }], s1.transactions, s1.categories, '2026-12');
-  assertEqual(bud1[0].spent, 50_000, 'Overall budget must exclude cat_savings');
+  assertEqual(bud1[0].spent, 6_050_000, 'Overall budget must include cat_savings by default');
   const mom1 = computeMonthOverMonth(s1.transactions, s1.categories, '2026-12');
-  assertEqual(mom1.currentTotal, 50_000, 'MoM total must exclude cat_savings');
-  assert(!mom1.categoryDeltas.some((d) => d.category.id === 'cat_savings'), 'MoM deltas must exclude cat_savings');
+  assertEqual(mom1.currentTotal, 6_050_000, 'MoM total must include cat_savings by default');
+  assert(mom1.categoryDeltas.some((d) => d.category.id === 'cat_savings'), 'MoM deltas must include cat_savings by default');
 
-  await store.updateCategory('cat_savings', { excludeFromExpenseReport: false });
+  // Toggling excludeFromExpenseReport ON still excludes from reports/budgets while keeping wallet balance exact
+  await store.updateCategory('cat_savings', { excludeFromExpenseReport: true });
   const s2 = await store.getSnapshot();
   const cf2 = computeCashflowSummary(s2.transactions, '2026-12', s2.categories);
-  assertEqual(cf2.expense, 6_050_000, 'Toggling excludeFromExpenseReport off must include cat_savings in reports');
+  assertEqual(cf2.expense, 50_000, 'Toggling excludeFromExpenseReport on must exclude cat_savings from reports');
 
   store.db?.close();
   if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
     indexedDB.deleteDatabase(dbName);
   }
+});
+
+// 31. Dedicated Savings & Accumulation summary (monthly, all-time + savings wallets, no double-count & payouts)
+await test('computeSavingsAccumulationSummary totals, savings wallets without double-count & payouts', () => {
+  const wallets = [
+    { id: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 20_000_000, isArchived: false },
+    { id: 'wallet_saving', name: 'Sổ tiết kiệm', type: 'savings', openingBalance: 10_000_000, isArchived: false },
+    { id: 'wallet_inv', name: 'Quỹ tích lũy', type: 'investment', openingBalance: 2_000_000, isArchived: false },
+  ];
+  const txs = [
+    { id: 's1', type: 'expense', amount: 6_000_000, walletId: 'wallet_bidv', categoryId: 'cat_savings', note: 'Tiền phường t12', occurredAt: '2026-12-20T21:16:00+07:00' },
+    { id: 's2', type: 'expense', amount: 5_000_000, walletId: 'wallet_bidv', categoryId: 'cat_savings', note: 'Tiền phường t11', occurredAt: '2026-11-20T20:00:00+07:00' },
+    // Internal transfer BIDV -> Sổ tiết kiệm: must NOT be double-counted in allTimeTxTotal
+    { id: 's3', type: 'transfer', amount: 3_000_000, walletId: 'wallet_bidv', toWalletId: 'wallet_saving', categoryId: null, note: 'Gửi tiết kiệm', occurredAt: '2026-12-10T10:00:00+07:00' },
+    // Payout income ("Bốc họ") appears in history as positive payout entry
+    { id: 's4', type: 'income', amount: 12_000_000, walletId: 'wallet_bidv', categoryId: 'cat_other_inc', note: 'Bốc họ cuối năm', occurredAt: '2026-12-22T09:00:00+07:00' },
+    // Unrelated food expense ignored
+    { id: 's5', type: 'expense', amount: 50_000, walletId: 'wallet_bidv', categoryId: 'cat_food', note: 'Phở', occurredAt: '2026-12-18T08:00:00+07:00' },
+  ];
+
+  const summary = computeSavingsAccumulationSummary(wallets, txs, DEFAULT_CATEGORIES, [], '2026-12');
+  assertEqual(summary.monthTotal, 6_000_000);
+  assertEqual(summary.allTimeTxTotal, 11_000_000);
+  assertEqual(summary.walletSavingsTotal, 15_000_000); // 10M + 3M transfer + 2M investment
+  assertEqual(summary.allTimeTotal, 26_000_000); // 11M txs + 15M wallets (no double-count of 3M transfer)
+  assertEqual(summary.payoutTotal, 12_000_000);
+  assertEqual(summary.savingsWallets.length, 2);
+  assertEqual(summary.entries.length, 3);
+  assertEqual(summary.entries[0].kind, 'payout');
+  assertEqual(summary.entries[0].tx.id, 's4');
+  assertEqual(summary.entries[1].kind, 'contribution');
+  assertEqual(summary.entries[1].tx.id, 's1');
+  assertEqual(summary.monthlyBreakdown.length, 2);
+  assertEqual(summary.monthlyBreakdown[0].monthKey, '2026-12');
+  assertEqual(summary.monthlyBreakdown[0].contributed, 6_000_000);
+  assertEqual(summary.monthlyBreakdown[0].payouts, 12_000_000);
+  assertEqual(summary.monthlyBreakdown[1].monthKey, '2026-11');
+  assertEqual(summary.monthlyBreakdown[1].contributed, 5_000_000);
 });
 
 const passed = results.filter((r) => r.ok).length;

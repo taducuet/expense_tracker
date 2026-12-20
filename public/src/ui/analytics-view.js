@@ -4,6 +4,7 @@ import {
   buildMonthlyCalendarGrid,
   computeCashflowSummary,
   computeMonthOverMonth,
+  computeSavingsAccumulationSummary,
   toDateKey,
 } from '../lib/ledger/balances.js';
 import { renderCategoryDonutChart, renderDailyCashflowChart, renderMomPaceChart } from './charts.js';
@@ -69,6 +70,13 @@ export function renderAnalyticsView(state) {
   const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey, snapshot.categories);
   const cal = buildMonthlyCalendarGrid(currentMonthKey, snapshot.transactions, snapshot.categories);
   const mom = computeMonthOverMonth(snapshot.transactions, snapshot.categories, currentMonthKey);
+  const savings = computeSavingsAccumulationSummary(
+    snapshot.wallets,
+    snapshot.transactions,
+    snapshot.categories,
+    snapshot.notificationRecords,
+    currentMonthKey
+  );
 
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));
   const walletMap = new Map(snapshot.wallets.map((w) => [w.id, w]));
@@ -249,6 +257,77 @@ export function renderAnalyticsView(state) {
           <span class="analytics-io-val tabular text-expense">${hideBalances ? '••••••<span class="vnd-sym">₫</span>' : `-${formatVndPrivacyHtml(cashflow.expense, lang, false)}`}</span>
         </div>
       </div>
+    </section>
+
+    <section class="card savings-summary-card" data-role="savings-summary-card" aria-label="${escapeHtml(t(lang, 'savingsCardTitle'))}">
+      <div class="card-header" style="margin-bottom:0;">
+        <div class="savings-card-lead">
+          ${renderCategoryIcon({ icon: 'piggyBank', color: '#10B981' }, 26)}
+          <h2 class="card-title">${escapeHtml(t(lang, 'savingsCardTitle'))}</h2>
+        </div>
+        <button type="button" class="dash-link-btn" data-action="open-savings-ledger">
+          <span>${escapeHtml(t(lang, 'viewAllAction'))}</span>
+          ${icon('chevronRight', 14)}
+        </button>
+      </div>
+
+      <div class="analytics-io-grid">
+        <div class="analytics-io-col">
+          <span class="analytics-io-label">${escapeHtml(t(lang, 'thisMonthLabel'))}</span>
+          <span class="analytics-io-val tabular text-income" data-role="savings-month-val">${formatVndPrivacyHtml(savings.monthTotal, lang, hideBalances)}</span>
+        </div>
+        <div class="analytics-io-col analytics-io-col--divider">
+          <span class="analytics-io-label">${escapeHtml(t(lang, 'savingsAllTimeLabel'))}</span>
+          <span class="analytics-io-val tabular" data-role="savings-alltime-val">${formatVndPrivacyHtml(savings.allTimeTotal, lang, hideBalances)}</span>
+        </div>
+      </div>
+
+      ${
+        savings.recentPreview.length > 0
+          ? `<div class="savings-preview-list">
+              ${savings.recentPreview
+                .map((entry) => {
+                  const tx = entry.tx;
+                  const dk = toDateKey(tx.occurredAt);
+                  const dateShort = dk ? `${dk.slice(8, 10)}/${dk.slice(5, 7)}` : '';
+                  const isPayout = entry.kind === 'payout';
+                  const titleText = tx.note || (isPayout ? t(lang, 'savingsPayoutTag') : t(lang, 'savingsCardTitle'));
+                  const amtHtml = hideBalances
+                    ? formatVndPrivacyHtml(tx.amount, lang, true)
+                    : isPayout
+                      ? `+${formatVndPrivacyHtml(tx.amount, lang, false)}`
+                      : formatVndPrivacyHtml(tx.amount, lang, false);
+                  return `
+                    <button type="button" class="savings-preview-row" data-action="open-tx-detail" data-tx-id="${escapeHtml(tx.id)}">
+                      <span class="savings-preview-left">
+                        <span class="savings-preview-title">${escapeHtml(titleText)}</span>
+                        ${dateShort ? `<span class="savings-preview-sub tabular">• ${escapeHtml(dateShort)}</span>` : ''}
+                      </span>
+                      <span class="savings-preview-amt tabular text-income">${amtHtml}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : savings.savingsWallets.length > 0
+            ? `<div class="savings-preview-list">
+                ${savings.savingsWallets
+                  .slice(0, 3)
+                  .map(
+                    (w) => `
+                  <button type="button" class="savings-preview-row" data-action="open-wallet-detail" data-wallet-id="${escapeHtml(w.id)}">
+                    <span class="savings-preview-left">
+                      ${renderWalletIcon(w, 22)}
+                      <span class="savings-preview-title">${escapeHtml(w.name)}</span>
+                    </span>
+                    <span class="savings-preview-amt tabular text-income">${formatVndPrivacyHtml(w.approvedBalance, lang, hideBalances)}</span>
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>`
+            : `<div class="savings-empty-inline">${escapeHtml(t(lang, 'savingsEmptyHint'))}</div>`
+      }
     </section>
 
     <div class="grid-2">

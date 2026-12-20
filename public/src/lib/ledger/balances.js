@@ -514,3 +514,112 @@ export function computeWalletMonthlyDetail(walletId, transactions = [], categori
     entries,
   };
 }
+
+function normSavingsText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSavingsPayoutTx(tx) {
+  if (!tx || tx.type !== 'income') return false;
+  const text = normSavingsText(tx.note || tx.rawNote || '');
+  if (!text) return false;
+  return /\b(boc ho|hot hui|lay phuong|lay hui|nhan phuong|rut tiet kiem|tat toan tiet kiem|rut tich luy|nhan ho)\b/.test(
+    text
+  );
+}
+
+/**
+ * Compute monthly and all-time Tích lũy & Tiết kiệm summary across `cat_savings` transactions,
+ * savings/investment wallet balances (avoiding double-counting internal transfers), and payout incomes.
+ */
+export function computeSavingsAccumulationSummary(
+  wallets = [],
+  transactions = [],
+  categories = [],
+  notificationRecords = [],
+  currentMonthKey = ''
+) {
+  const walletSummaries = computeWalletSummaries(
+    Array.isArray(wallets) ? wallets : [],
+    Array.isArray(transactions) ? transactions : [],
+    Array.isArray(notificationRecords) ? notificationRecords : []
+  );
+  const savingsWallets = walletSummaries.filter((w) => w.type === 'savings' || w.type === 'investment');
+  const walletSavingsTotal = savingsWallets.reduce((sum, w) => sum + (Number(w.approvedBalance) || 0), 0);
+
+  const sortedTxs = [...(Array.isArray(transactions) ? transactions : [])].sort((a, b) =>
+    String(b?.occurredAt || '').localeCompare(String(a?.occurredAt || ''))
+  );
+
+  let monthTotal = 0;
+  let allTimeTxTotal = 0;
+  let payoutTotal = 0;
+  const entries = [];
+  const monthBuckets = new Map();
+
+  const ensureBucket = (mk) => {
+    const key = mk || 'unknown';
+    if (!monthBuckets.has(key)) {
+      monthBuckets.set(key, { monthKey: key, contributed: 0, payouts: 0, count: 0 });
+    }
+    return monthBuckets.get(key);
+  };
+
+  for (const tx of sortedTxs) {
+    if (!tx) continue;
+    const amt = Math.round(Number(tx.amount) || 0);
+    const mk = toMonthKey(tx.occurredAt);
+
+    if (tx.type === 'expense' && tx.categoryId === 'cat_savings') {
+      allTimeTxTotal += amt;
+      if (currentMonthKey && mk === currentMonthKey) {
+        monthTotal += amt;
+      }
+      entries.push({
+        tx,
+        kind: 'contribution',
+        signedAmount: amt,
+        monthKey: mk,
+      });
+      const bucket = ensureBucket(mk);
+      bucket.contributed += amt;
+      bucket.count += 1;
+    } else if (isSavingsPayoutTx(tx)) {
+      payoutTotal += amt;
+      entries.push({
+        tx,
+        kind: 'payout',
+        signedAmount: amt,
+        monthKey: mk,
+      });
+      const bucket = ensureBucket(mk);
+      bucket.payouts += amt;
+      bucket.count += 1;
+    }
+  }
+
+  const monthlyBreakdown = Array.from(monthBuckets.values()).sort((a, b) =>
+    String(b.monthKey || '').localeCompare(String(a.monthKey || ''))
+  );
+
+  return {
+    monthKey: currentMonthKey,
+    monthTotal,
+    allTimeTxTotal,
+    walletSavingsTotal,
+    allTimeTotal: allTimeTxTotal + walletSavingsTotal,
+    payoutTotal,
+    savingsWallets,
+    monthlyBreakdown,
+    entries,
+    recentPreview: entries.slice(0, 3),
+  };
+}

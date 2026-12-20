@@ -53,6 +53,7 @@ import { computeSplitBillState, renderSplitBillSheet, renderSplitCatPillInner } 
 import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.js';
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 import { renderWalletDetailSheet } from './ui/wallet-detail-sheet.js';
+import { renderSavingsLedgerSheet } from './ui/savings-ledger-sheet.js';
 import {
   detectNoteTransferIntent,
   learnCategorization,
@@ -179,6 +180,7 @@ const state = {
     typeFilter: 'all',
     categoryId: null,
   },
+  showSavingsLedger: false,
   toast: null,
   toastTimer: null,
   snapshot: null,
@@ -327,6 +329,7 @@ function syncQuickAddWallets() {
 }
 
 let shellRoot = null;
+let savingsLedgerDialog = null;
 let walletDetailDialog = null;
 let quickAddDialog = null;
 let pasteDialog = null;
@@ -338,6 +341,7 @@ let dataSheetDialog = null;
 let timePickerDialog = null;
 let toastRoot = null;
 let lastDialogOpener = null;
+let savingsLedgerOpener = null;
 let walletDetailOpener = null;
 let lastSyncedReminderScheduleKey = null;
 
@@ -387,6 +391,11 @@ function ensureMount() {
 
   shellRoot = document.createElement('div');
   shellRoot.id = 'shell-root';
+
+  savingsLedgerDialog = document.createElement('dialog');
+  savingsLedgerDialog.id = 'savings-ledger-dialog';
+  savingsLedgerDialog.className = 'sheet-dialog sheet-dialog--wallet-detail';
+  savingsLedgerDialog.setAttribute('aria-labelledby', 'savings-ledger-title');
 
   walletDetailDialog = document.createElement('dialog');
   walletDetailDialog.id = 'wallet-detail-dialog';
@@ -438,6 +447,7 @@ function ensureMount() {
 
   app.append(
     shellRoot,
+    savingsLedgerDialog,
     walletDetailDialog,
     quickAddDialog,
     pasteDialog,
@@ -563,6 +573,21 @@ function ensureMount() {
   });
   walletDetailDialog.addEventListener('click', (e) => {
     if (e.target === walletDetailDialog) closeWalletDetail();
+  });
+
+  savingsLedgerDialog.addEventListener('close', () => {
+    if (state.showSavingsLedger) {
+      const opener = savingsLedgerOpener;
+      savingsLedgerOpener = null;
+      state.showSavingsLedger = false;
+      savingsLedgerDialog.innerHTML = '';
+      if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+        opener.focus({ preventScroll: true });
+      }
+    }
+  });
+  savingsLedgerDialog.addEventListener('click', (e) => {
+    if (e.target === savingsLedgerDialog) closeSavingsLedger();
   });
 }
 
@@ -755,6 +780,7 @@ function navigate(route, push = true) {
   state.monthMenuOpen = false;
   state.walletMenuId = null;
   state.walletDetail = { walletId: null, typeFilter: 'all', categoryId: null };
+  state.showSavingsLedger = false;
   state.reviewPicker = null;
   state.subPicker = null;
   state.txEditDraft = null;
@@ -1118,6 +1144,7 @@ function renderMonthSheet() {
 function closeMonthMenu() {
   state.monthMenuOpen = false;
   renderShell();
+  renderSavingsLedgerModal();
   renderWalletDetailModal();
   closeDialogWithMotion(monthDialog, restoreOpenerFocus);
 }
@@ -1188,6 +1215,69 @@ function closeWalletDetail() {
     categoryId: null,
   };
   closeDialogWithMotion(walletDetailDialog, () => {
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+      opener.focus({ preventScroll: true });
+    }
+  });
+}
+
+function renderSavingsLedgerModal(moveInitialFocus = false) {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.showSavingsLedger) {
+    if (savingsLedgerDialog.open) savingsLedgerDialog.close();
+    savingsLedgerDialog.innerHTML = '';
+    return;
+  }
+
+  const html = renderSavingsLedgerSheet(effectiveState());
+  if (!html) {
+    closeSavingsLedger();
+    return;
+  }
+
+  const wasOpen = savingsLedgerDialog.open;
+  const focusSaved = wasOpen ? captureFocusState(savingsLedgerDialog) : null;
+  const prevScroll = wasOpen ? savingsLedgerDialog.querySelector('.wd-scroll-body') : null;
+  const prevScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+
+  savingsLedgerDialog.innerHTML = html;
+
+  const nextScroll = savingsLedgerDialog.querySelector('.wd-scroll-body');
+  if (nextScroll && prevScrollTop > 0) {
+    nextScroll.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    cancelDialogClose(savingsLedgerDialog);
+    savingsLedgerDialog.showModal();
+    const initialEl =
+      savingsLedgerDialog.querySelector('[data-action="close-modals"]') ||
+      savingsLedgerDialog.querySelector('button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(savingsLedgerDialog);
+    if (!moveInitialFocus) {
+      restoreFocusState(savingsLedgerDialog, focusSaved);
+    }
+  }
+}
+
+function openSavingsLedger(openerEl = null) {
+  state.monthMenuOpen = false;
+  if (monthDialog?.open) monthDialog.close();
+  cancelDialogClose(savingsLedgerDialog);
+  savingsLedgerOpener = openerEl || (document.activeElement !== document.body ? document.activeElement : null);
+  syncVisualViewport();
+  state.showSavingsLedger = true;
+  renderSavingsLedgerModal(true);
+}
+
+function closeSavingsLedger() {
+  const opener = savingsLedgerOpener;
+  savingsLedgerOpener = null;
+  state.showSavingsLedger = false;
+  closeDialogWithMotion(savingsLedgerDialog, () => {
     if (opener && document.contains(opener) && typeof opener.focus === 'function') {
       opener.focus({ preventScroll: true });
     }
@@ -2207,6 +2297,7 @@ async function confirmSplitBill() {
 
 function renderAll() {
   renderShell();
+  renderSavingsLedgerModal();
   renderWalletDetailModal();
   renderQuickAddModal();
   renderPasteModalDialog();
@@ -2573,6 +2664,10 @@ document.addEventListener('click', async (e) => {
       closeWalletDetail();
       return;
     }
+    if (ownerDialog === savingsLedgerDialog) {
+      closeSavingsLedger();
+      return;
+    }
     if (state.timePicker.open) closeTimePicker();
     if (hasOpenWalletSheet()) closeWalletSheet();
     if (state.splitBill.open) closeSplitBillModal();
@@ -2582,6 +2677,7 @@ document.addEventListener('click', async (e) => {
     if (state.monthMenuOpen) closeMonthMenu();
     if (state.dataSheetMode && !state.dataActionBusy) closeDataSheet();
     if (state.walletDetail.walletId) closeWalletDetail();
+    if (state.showSavingsLedger) closeSavingsLedger();
     return;
   }
 
@@ -2934,6 +3030,7 @@ document.addEventListener('click', async (e) => {
       }, 5000),
     };
     renderShell();
+    renderSavingsLedgerModal();
     renderWalletDetailModal();
     showToast(t(lang, 'deletedUndoToast'), {
       actionLabel: t(lang, 'undoAction'),
@@ -2945,6 +3042,7 @@ document.addEventListener('click', async (e) => {
       clearTimeout(state.pendingDelete.timer);
       state.pendingDelete = null;
       renderShell();
+      renderSavingsLedgerModal();
       renderWalletDetailModal();
       showToast(t(lang, 'restoredToast'));
     }
@@ -3074,8 +3172,15 @@ document.addEventListener('click', async (e) => {
       lastDialogOpener = actionEl;
       renderWalletSheet();
     }
+  } else if (action === 'open-savings-ledger') {
+    openSavingsLedger(actionEl);
   } else if (action === 'set-wallet-filter') {
-    state.walletFilterType = actionEl.getAttribute('data-filter-type') || 'all';
+    const nextFilter = actionEl.getAttribute('data-filter-type') || 'all';
+    if (nextFilter === 'investment') {
+      openSavingsLedger(actionEl);
+      return;
+    }
+    state.walletFilterType = nextFilter;
     renderShell();
   } else if (action === 'toggle-wallet-search') {
     state.walletSearchOpen = !state.walletSearchOpen;
@@ -4208,6 +4313,7 @@ document.addEventListener('keydown', async (e) => {
     !state.showPasteModal &&
     !state.selectedTxId &&
     !state.walletDetail.walletId &&
+    !state.showSavingsLedger &&
     !state.monthMenuOpen &&
     !hasOpenWalletSheet() &&
     !state.dataSheetMode
@@ -4339,6 +4445,10 @@ window.__handleAndroidBack = () => {
   }
   if (state.walletDetail.walletId) {
     closeWalletDetail();
+    return true;
+  }
+  if (state.showSavingsLedger) {
+    closeSavingsLedger();
     return true;
   }
   if (state.route !== 'overview') {

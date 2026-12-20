@@ -5494,3 +5494,139 @@ html[data-theme="dark"] .wd-action-btn--secondary {
     height: min(86dvh, 780px);
   }
 }
+
+/* Dedicated Tích lũy & Tiết kiệm Summary Card & Ledger Sheet */
+.savings-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.savings-card-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.savings-preview-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 4px;
+}
+
+.savings-preview-row {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.savings-preview-row + .savings-preview-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.savings-preview-row:hover {
+  background: var(--surface-elevated);
+}
+
+.savings-preview-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.savings-preview-title {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.savings-preview-sub {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.savings-preview-amt {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.savings-empty-inline {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.sl-hero-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.sl-month-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sl-month-row {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 2px;
+}
+
+.sl-month-row + .sl-month-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sl-month-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sl-month-vals {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.sl-month-contrib {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sl-month-payout {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
