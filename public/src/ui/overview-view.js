@@ -90,7 +90,7 @@ export function renderOverviewView(state) {
   const pendingCount = deduplicatePendingRecords(snapshot.notificationRecords).length;
   const mismatchedWallets = walletSummaries.filter((w) => w.bankDiscrepancy !== null && w.bankDiscrepancy !== 0);
 
-  const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey);
+  const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey, snapshot.categories);
   const budgetItems = computeBudgetProgress(
     snapshot.budgets,
     snapshot.transactions,

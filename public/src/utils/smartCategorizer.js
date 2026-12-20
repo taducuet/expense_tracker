@@ -104,6 +104,15 @@ export function extractBankMerchantKey(rawText) {
   const norm = normalizeVietnamese(cleaned);
   if (!norm) return '';
 
+  // Never treat generic sender transfer boilerplate like "VBAAVNVX. TA MINH DUC Chuyen tien"
+  // or "MSCBVNVX. TA MINH DUC Chuyen tien" as a merchant counterparty.
+  if (
+    /^(?:[a-z]{4}vn[a-z0-9]{2}\s+)?(?:[a-z]+\s+){1,4}(?:tai\s+[a-z0-9]+\s+)?chuyen\s+(?:tien|khoan)(?:\s+|$)/.test(norm) ||
+    /^(?:[a-z]{4}vn[a-z0-9]{2}\s+)?chuyen\s+(?:tien|khoan)(?:\s+|$)/.test(norm)
+  ) {
+    return '';
+  }
+
   const filtered = norm
     .split(' ')
     .filter((tok) => tok.length >= 2 && !/^\d+$/.test(tok) && !MERCHANT_STOP_WORDS.has(tok));
@@ -282,6 +291,31 @@ export const SMART_KEYWORD_RULES = {
     ['mung', 'cat_family'],
     ['qua', 'cat_family'],
     ['bieu', 'cat_family'],
+
+    // Savings & Accumulation (Tích lũy & Tiết kiệm)
+    ['phuong', 'cat_savings'],
+    ['tien phuong', 'cat_savings'],
+    ['dong phuong', 'cat_savings'],
+    ['choi phuong', 'cat_savings'],
+    ['ho', 'cat_savings'],
+    ['choi ho', 'cat_savings'],
+    ['dong ho', 'cat_savings'],
+    ['hui', 'cat_savings'],
+    ['dong hui', 'cat_savings'],
+    ['tiet kiem', 'cat_savings'],
+    ['gui tiet kiem', 'cat_savings'],
+    ['tich luy', 'cat_savings'],
+    ['mua vang', 'cat_savings'],
+    ['chung khoan', 'cat_savings'],
+    ['dau tu', 'cat_savings'],
+    ['bo heo', 'cat_savings'],
+
+    // Loans & Debt (Vay & Trả nợ)
+    ['tra no', 'cat_debt'],
+    ['cho vay', 'cat_debt'],
+    ['muon tien', 'cat_debt'],
+    ['tra gop', 'cat_debt'],
+    ['thanh toan the tin dung', 'cat_debt'],
   ],
   income: [
     ['luong', 'cat_salary'],
@@ -293,6 +327,10 @@ export const SMART_KEYWORD_RULES = {
     ['cashback', 'cat_interest'],
     ['tra lai', 'cat_interest'],
     ['tra no', 'cat_other_inc'],
+    ['boc ho', 'cat_other_inc'],
+    ['hot hui', 'cat_other_inc'],
+    ['lay phuong', 'cat_other_inc'],
+    ['thu no', 'cat_other_inc'],
   ],
 };
 
@@ -483,31 +521,30 @@ export function smartCategorize({
     return { categoryId: validId, matched: true, source: sourceLabel, matchedKeyword: hit.kw };
   };
 
-  // Priority 1: Learned keywords on note
+  // Priority 1–3: Match against explicit user note first.
+  // If user typed a note that matches nothing, fall back cleanly to Chi khác / Thu khác (matched: false)
+  // rather than leaking a raw SMS merchant match onto an unrelated note.
   if (normNote) {
     const p1 = tryMatch(normNote, noteLearnedEntries, 5, 'learned');
     if (p1) return p1;
 
-    // Priority 2: Built-in Vietnamese keyword dictionary on note
     const p2 = tryMatch(normNote, builtInEntries, 4, 'keyword');
     if (p2) return p2;
 
-    // Priority 3: IDB category_rules on note
     const p3 = tryMatch(normNote, idbEntries, 3, 'rule');
     if (p3) return p3;
+
+    return { categoryId: validFallback, matched: false, source: 'fallback', matchedKeyword: null };
   }
 
-  // Priority 4: Learned merchant / keyword match on cleaned bank SMS
-  const learnedCombined = [...merchantLearnedEntries, ...noteLearnedEntries];
+  // Priority 4 (empty note only): Learned merchant counterparty (never raw sender boilerplate)
   if (merchantKey) {
-    const p4a = tryMatch(merchantKey, learnedCombined, 4, 'learned');
+    const p4a = tryMatch(merchantKey, merchantLearnedEntries, 4, 'learned');
     if (p4a) return p4a;
   }
   if (cleanRawNorm) {
-    const p4b = tryMatch(cleanRawNorm, learnedCombined, 4, 'learned');
-    if (p4b) return p4b;
-
-    // Priority 5: Built-in keywords & IDB rules on cleaned bank SMS
+    // Priority 5: Built-in keywords & IDB rules on cleaned bank SMS (no merchantLearnedEntries here so
+    // stale sender-name entries in localStorage cannot falsely match generic bank memos).
     const p5a = tryMatch(cleanRawNorm, builtInEntries, 2, 'keyword');
     if (p5a) return p5a;
 

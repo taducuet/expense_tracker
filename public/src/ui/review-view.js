@@ -215,13 +215,17 @@ export function renderReviewView(state) {
                               categories: snapshot.categories,
                               idbRules: snapshot.rules || snapshot.categoryRules || [],
                             });
+                            const fallbackCatId = txType === 'income' ? 'cat_other_inc' : 'cat_other_exp';
+                            const validFallbackCat =
+                              compatibleCats.find((c) => c.id === fallbackCatId)?.id || compatibleCats[0]?.id || '';
                             const defaultCatId =
                               smartRes.matched && smartRes.categoryId
                                 ? smartRes.categoryId
                                 : rec.suggestedCategoryId &&
+                                    rec.suggestedCategoryId !== fallbackCatId &&
                                     compatibleCats.some((c) => c.id === rec.suggestedCategoryId)
                                   ? rec.suggestedCategoryId
-                                  : smartRes.categoryId || compatibleCats[0]?.id || '';
+                                  : smartRes.categoryId || validFallbackCat;
                             selectedTarget = defaultCatId ? `cat:${defaultCatId}` : '';
                             isAutoMatched = Boolean(smartRes.matched);
                           }
@@ -232,9 +236,10 @@ export function renderReviewView(state) {
                         const selectedTargetWallet = selectedTarget.startsWith('wallet:')
                           ? walletMap.get(selectedTarget.slice(7))
                           : null;
+                        const defaultFallbackId = txType === 'income' ? 'cat_other_inc' : 'cat_other_exp';
                         const selectedCat = selectedTarget.startsWith('cat:')
                           ? catMap.get(selectedTarget.slice(4))
-                          : compatibleCats[0] || null;
+                          : compatibleCats.find((c) => c.id === defaultFallbackId) || compatibleCats[0] || null;
 
                         const quickTags =
                           reviewTab === 'pending'

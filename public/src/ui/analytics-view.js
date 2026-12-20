@@ -66,8 +66,8 @@ export function renderAnalyticsView(state) {
   const lang = snapshot.settings.language || 'vi';
   const hideBalances = Boolean(snapshot.settings.hideBalances);
 
-  const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey);
-  const cal = buildMonthlyCalendarGrid(currentMonthKey, snapshot.transactions);
+  const cashflow = computeCashflowSummary(snapshot.transactions, currentMonthKey, snapshot.categories);
+  const cal = buildMonthlyCalendarGrid(currentMonthKey, snapshot.transactions, snapshot.categories);
   const mom = computeMonthOverMonth(snapshot.transactions, snapshot.categories, currentMonthKey);
 
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c]));

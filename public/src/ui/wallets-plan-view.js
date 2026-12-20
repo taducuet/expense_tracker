@@ -296,6 +296,13 @@ export function renderWalletActionSheet(state) {
               ).join('')}
             </div>
           </div>
+          <label class="toggle-row" style="min-height:44px;padding:8px 10px;border-radius:12px;background:var(--surface-elevated);">
+            <div style="min-width:0;">
+              <div style="font-size:0.8125rem;font-weight:600;color:var(--text-primary);">${escapeHtml(t(lang, 'excludeFromReportLabel'))}</div>
+              <div class="text-muted" style="font-size:0.72rem;margin-top:2px;">${escapeHtml(t(lang, 'excludeFromReportHint'))}</div>
+            </div>
+            <input type="checkbox" class="toggle-switch" name="excludeFromExpenseReport" />
+          </label>
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-ghost" data-action="close-modals">${escapeHtml(t(lang, 'cancel'))}</button>
             <button type="submit" class="btn btn-primary">
@@ -345,6 +352,24 @@ export function renderWalletActionSheet(state) {
             ).join('')}
           </div>
         </div>
+
+        ${
+          editingCategory.type === 'expense'
+            ? `<label class="toggle-row" style="min-height:44px;padding:8px 10px;border-radius:12px;background:var(--surface-elevated);">
+                <div style="min-width:0;">
+                  <div style="font-size:0.8125rem;font-weight:600;color:var(--text-primary);">${escapeHtml(t(lang, 'excludeFromReportLabel'))}</div>
+                  <div class="text-muted" style="font-size:0.72rem;margin-top:2px;">${escapeHtml(t(lang, 'excludeFromReportHint'))}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  class="toggle-switch"
+                  data-action="toggle-cat-exclude-report"
+                  data-cat-id="${escapeHtml(editingCategory.id)}"
+                  ${editingCategory.excludeFromExpenseReport ? 'checked' : ''}
+                />
+              </label>`
+            : ''
+        }
 
         <button type="button" class="btn btn-primary" data-action="close-modals">${escapeHtml(t(lang, 'close'))}</button>
       </div>

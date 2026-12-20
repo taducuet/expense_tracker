@@ -43,6 +43,8 @@ export const CATEGORY_ICON_OPTIONS = [
   'paw',
   'wrench',
   'coins',
+  'piggyBank',
+  'repeat',
   'sparkles',
   'trendUp',
   'briefcase',

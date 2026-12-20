@@ -338,6 +338,9 @@ export const DICTIONARIES = {
     walletDetailClearCat: 'Bỏ lọc',
     walletDetailOpenAria: 'Xem chi tiết ví {name}',
     walletDetailNeedSecondWallet: 'Thêm ít nhất 2 ví để chuyển ví',
+    excludeFromReportLabel: 'Không tính vào báo cáo chi tiêu',
+    excludeFromReportHint: 'Vẫn trừ số dư ví, không làm lệch biểu đồ & ngân sách',
+    excludedFromReportBadge: 'Không tính chi tiêu',
   },
 
   en: {
@@ -675,6 +678,9 @@ export const DICTIONARIES = {
     walletDetailClearCat: 'Clear',
     walletDetailOpenAria: 'View wallet details for {name}',
     walletDetailNeedSecondWallet: 'Add at least 2 wallets to transfer',
+    excludeFromReportLabel: 'Exclude from expense reports',
+    excludeFromReportHint: 'Still deducts wallet balance without skewing charts or budgets',
+    excludedFromReportBadge: 'Excluded from reports',
   },
 };
 

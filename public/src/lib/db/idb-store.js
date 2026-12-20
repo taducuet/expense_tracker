@@ -144,6 +144,7 @@ export class LocalLedgerStore {
       this.db = await openIdb(this.dbName);
       await this.seedIfEmpty();
       await this.migrateLegacyDefaultWallets();
+      await this.migrateDefaultCategoriesV3();
       await this.cleanupDuplicatePendingNotifications();
       return this;
     })();
@@ -307,6 +308,93 @@ export class LocalLedgerStore {
         ...(settings || DEFAULT_SETTINGS),
         id: 'user_settings',
         walletsMigratedV2: true,
+        updatedAt: nowIso,
+      });
+    });
+  }
+
+  async migrateDefaultCategoriesV3() {
+    const settings = await txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings'));
+    if (settings?.categoriesMigratedV3) return;
+
+    const [existingCats, existingRules] = await Promise.all([
+      txRequest(this.db, 'categories', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'category_rules', 'readonly', (s) => s.getAll()),
+    ]);
+
+    const nowIso = new Date().toISOString();
+    const catById = new Map(existingCats.map((c) => [c.id, c]));
+    const catsToPut = [];
+
+    for (const defId of ['cat_savings', 'cat_debt']) {
+      if (!catById.has(defId)) {
+        const def = DEFAULT_CATEGORIES.find((c) => c.id === defId);
+        if (def) catsToPut.push({ ...def, updatedAt: nowIso });
+      }
+    }
+
+    const billsCat = catById.get('cat_bills');
+    if (billsCat && (billsCat.nameVi === 'Hóa đơn & Viễn thông' || billsCat.nameEn === 'Bills & Telecom')) {
+      catsToPut.push({
+        ...billsCat,
+        nameVi: billsCat.nameVi === 'Hóa đơn & Viễn thông' ? 'Hóa đơn' : billsCat.nameVi,
+        nameEn: billsCat.nameEn === 'Bills & Telecom' ? 'Bills' : billsCat.nameEn,
+        updatedAt: nowIso,
+      });
+    }
+
+    const familyCat = catById.get('cat_family');
+    if (familyCat && (familyCat.nameVi === 'Gia đình & Hiếu hỉ' || familyCat.nameEn === 'Family & Gifts')) {
+      catsToPut.push({
+        ...familyCat,
+        nameVi: familyCat.nameVi === 'Gia đình & Hiếu hỉ' ? 'Gia đình' : familyCat.nameVi,
+        nameEn: familyCat.nameEn === 'Family & Gifts' ? 'Family' : familyCat.nameEn,
+        updatedAt: nowIso,
+      });
+    }
+
+    const otherExpCat = catById.get('cat_other_exp');
+    if (otherExpCat && otherExpCat.sortOrder === 10) {
+      catsToPut.push({
+        ...otherExpCat,
+        sortOrder: 12,
+        updatedAt: nowIso,
+      });
+    }
+
+    const existingRuleKeys = new Set(
+      existingRules.map((r) => `${r.type || ''}:${r.keywordNormalized || ''}`)
+    );
+    const rulesToPut = [];
+    for (const r of DEFAULT_CATEGORY_RULES) {
+      const key = `${r.type}:${r.keywordNormalized}`;
+      if (!existingRuleKeys.has(key)) {
+        rulesToPut.push({ ...r, updatedAt: nowIso });
+      }
+    }
+
+    const storeNames = ['settings'];
+    if (catsToPut.length > 0) storeNames.push('categories');
+    if (rulesToPut.length > 0) storeNames.push('category_rules');
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(storeNames, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      if (catsToPut.length > 0) {
+        const cStore = tx.objectStore('categories');
+        for (const c of catsToPut) cStore.put(c);
+      }
+      if (rulesToPut.length > 0) {
+        const rStore = tx.objectStore('category_rules');
+        for (const r of rulesToPut) rStore.put(r);
+      }
+      tx.objectStore('settings').put({
+        ...(settings || DEFAULT_SETTINGS),
+        id: 'user_settings',
+        categoriesMigratedV3: true,
         updatedAt: nowIso,
       });
     });
@@ -1292,7 +1380,7 @@ export class LocalLedgerStore {
     return tx;
   }
 
-  async addCategory({ type, nameVi, nameEn, icon = 'tag', color = '#64748B' }) {
+  async addCategory({ type, nameVi, nameEn, icon = 'tag', color = '#64748B', excludeFromExpenseReport = false }) {
     const categories = await this.getAll('categories');
     const cat = {
       id: generateId('cat'),
@@ -1303,6 +1391,7 @@ export class LocalLedgerStore {
       color,
       sortOrder: categories.length + 1,
       isSystem: false,
+      excludeFromExpenseReport: type === 'expense' ? Boolean(excludeFromExpenseReport) : false,
     };
     await this.put('categories', cat);
     this.notify({ type: 'categories' });
@@ -1318,6 +1407,9 @@ export class LocalLedgerStore {
       ...(patch.nameEn !== undefined ? { nameEn: String(patch.nameEn).trim() || existing.nameEn } : {}),
       ...(patch.icon !== undefined ? { icon: String(patch.icon) || existing.icon } : {}),
       ...(patch.color !== undefined ? { color: String(patch.color) || existing.color } : {}),
+      ...(patch.excludeFromExpenseReport !== undefined
+        ? { excludeFromExpenseReport: Boolean(patch.excludeFromExpenseReport) }
+        : {}),
     };
     await this.put('categories', next);
     this.notify({ type: 'categories' });

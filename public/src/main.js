@@ -1368,7 +1368,14 @@ function patchReviewCardFromInput(card, rec, nextNote) {
           idbRules,
         });
         const compatibleCats = categories.filter((c) => c.type === ctx.txType);
-        const catId = smartRes.categoryId || rec.suggestedCategoryId || compatibleCats[0]?.id || '';
+        const fallbackCatId = ctx.txType === 'income' ? 'cat_other_inc' : 'cat_other_exp';
+        const validFallbackCat =
+          compatibleCats.find((c) => c.id === fallbackCatId)?.id || compatibleCats[0]?.id || '';
+        const catId = smartRes.matched && smartRes.categoryId
+          ? smartRes.categoryId
+          : rec.suggestedCategoryId && rec.suggestedCategoryId !== fallbackCatId
+            ? rec.suggestedCategoryId
+            : smartRes.categoryId || validFallbackCat;
         nextTarget = catId ? `cat:${catId}` : '';
         autoMatched = Boolean(smartRes.matched);
       } else if (nextMode === 'category' && !manualCategoryOverride) {
@@ -3821,6 +3828,11 @@ document.addEventListener('change', async (e) => {
     if (ruleId) {
       await ledgerStore.toggleRecurringRuleActive(ruleId, Boolean(e.target.checked));
     }
+  } else if (action === 'toggle-cat-exclude-report') {
+    const catId = e.target.getAttribute('data-cat-id');
+    if (catId) {
+      await ledgerStore.updateCategory(catId, { excludeFromExpenseReport: Boolean(e.target.checked) });
+    }
   } else if (action === 'qa-to-wallet') {
     state.quickAdd.toWalletId = e.target.value;
     renderQuickAddModal();
@@ -4047,6 +4059,7 @@ document.addEventListener('submit', async (e) => {
       nameEn: catName,
       icon: state.selectedCatIcon || 'tag',
       color: state.selectedCatColor || '#0EA5E9',
+      excludeFromExpenseReport: fd.get('excludeFromExpenseReport') === 'on',
     });
     closeWalletSheet();
     showToast(t(lang, 'categoryCreatedToast', { name: createdCat.nameVi }));

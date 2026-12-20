@@ -654,10 +654,10 @@ await test('smartCategorizer matches VN diacritics, learns merchants, cleans SMS
   assertEqual(smartCategorize({ note: 'lương tháng 12', type: 'income', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_salary');
   assertEqual(smartCategorize({ note: 'hoàn tiền thẻ', type: 'income', categories: DEFAULT_CATEGORIES }).categoryId, 'cat_interest');
 
-  // Auto-learn note & merchant counterparty into localStorage
+  // Auto-learn note & real merchant counterparty into localStorage (sender boilerplate must NOT learn)
   learnCategorization({
     note: 'Cắt tóc',
-    rawText: 'SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien',
+    rawText: 'SMB-TkThe :0398576073, tai BARBER SHOP 30SHINE',
     categoryId: 'cat_entertainment',
     type: 'expense',
   });
@@ -666,13 +666,23 @@ await test('smartCategorizer matches VN diacritics, learns merchants, cleans SMS
   assertEqual(
     smartCategorize({
       note: '',
-      rawText: 'Nội dung giao dịch: SMB-TkThe :0398576073, tai MSCBVNVX. TA MINH DUC Chuyen tien',
+      rawText: 'Nội dung giao dịch: SMB-TkThe :0398576073, tai BARBER SHOP 30SHINE',
       type: 'expense',
       categories: DEFAULT_CATEGORIES,
     }).categoryId,
     'cat_entertainment',
     'Second SMS from learned merchant should auto-categorize'
   );
+
+  // Generic sender transfer boilerplate must NOT learn a bogus merchant key
+  learnCategorization({
+    note: 'Ăn trưa',
+    rawText: 'VBAAVNVX. TA MINH DUC Chuyen tien',
+    categoryId: 'cat_food',
+    type: 'expense',
+  });
+  const afterSenderMap = loadLearnedKeywords();
+  assert(!afterSenderMap['expense:merchant:ta minh duc'], 'Sender boilerplate must not create merchant rule');
 
   const tags = getQuickNoteTags({
     type: 'expense',
@@ -1701,6 +1711,135 @@ await test('Wallet-specific monthly detail cashflow, transfer inflow/outflow & t
   assertEqual(formatWalletTransferTitle(txs[7], 'wallet_bidv', walletMap, 'en'), 'Transfer to MoMo');
   assertEqual(formatWalletTransferTitle(txs[7], 'wallet_momo', walletMap, 'vi'), 'Nhận từ BIDV');
   assertEqual(formatWalletTransferTitle(txs[7], 'wallet_momo', walletMap, 'en'), 'Received from BIDV');
+});
+
+// 30. Default savings/debt categories, excludeFromExpenseReport math, migration V3 & unmatched fallback
+await test('Default savings/debt categories, excludeFromExpenseReport & unmatched fallback fix', async () => {
+  const catSavings = DEFAULT_CATEGORIES.find((c) => c.id === 'cat_savings');
+  const catDebt = DEFAULT_CATEGORIES.find((c) => c.id === 'cat_debt');
+  const catBills = DEFAULT_CATEGORIES.find((c) => c.id === 'cat_bills');
+  const catFamily = DEFAULT_CATEGORIES.find((c) => c.id === 'cat_family');
+
+  assert(Boolean(catSavings), 'DEFAULT_CATEGORIES must include cat_savings');
+  assertEqual(catSavings.nameVi, 'Tích lũy & Tiết kiệm');
+  assertEqual(catSavings.icon, 'piggyBank');
+  assertEqual(catSavings.excludeFromExpenseReport, true);
+
+  assert(Boolean(catDebt), 'DEFAULT_CATEGORIES must include cat_debt');
+  assertEqual(catDebt.nameVi, 'Vay & Trả nợ');
+  assertEqual(catDebt.icon, 'repeat');
+  assertEqual(catBills.nameVi, 'Hóa đơn');
+  assertEqual(catFamily.nameVi, 'Gia đình');
+
+  clearLearnedKeywords();
+
+  for (const kw of ['Tiền phường tháng 12', 'đóng họ', 'gửi tiết kiệm', 'mua vàng', 'bỏ heo', 'đóng hụi']) {
+    const res = smartCategorize({ note: kw, type: 'expense', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_savings', `Expected cat_savings for "${kw}"`);
+  }
+
+  for (const kw of ['trả nợ', 'cho vay', 'trả góp', 'thanh toán thẻ tín dụng']) {
+    const res = smartCategorize({ note: kw, type: 'expense', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_debt', `Expected cat_debt for "${kw}"`);
+  }
+
+  for (const kw of ['bốc họ', 'hốt hụi', 'lấy phường', 'thu nợ']) {
+    const res = smartCategorize({ note: kw, type: 'income', categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
+    assertEqual(res.categoryId, 'cat_other_inc', `Expected cat_other_inc for "${kw}"`);
+  }
+
+  // Even if stale learnedKeywords has `expense:merchant:ta minh duc` -> cat_food,
+  // unmatched note on sender boilerplate MUST fall back to cat_other_exp with matched: false.
+  localStorage.setItem(
+    'learnedKeywords',
+    JSON.stringify({
+      'expense:merchant:ta minh duc': { categoryId: 'cat_food', count: 10, updatedAt: new Date().toISOString() },
+    })
+  );
+  const unmatchedRes = smartCategorize({
+    note: 'Linh tinh tháng 12',
+    rawText: 'VBAAVNVX. TA MINH DUC Chuyen tien',
+    type: 'expense',
+    categories: DEFAULT_CATEGORIES,
+  });
+  assertEqual(unmatchedRes.categoryId, 'cat_other_exp');
+  assertEqual(unmatchedRes.matched, false);
+
+  const emptyNoteSenderRes = smartCategorize({
+    note: '',
+    rawText: 'VBAAVNVX. TA MINH DUC Chuyen tien',
+    type: 'expense',
+    categories: DEFAULT_CATEGORIES,
+  });
+  assertEqual(emptyNoteSenderRes.categoryId, 'cat_other_exp');
+  assertEqual(emptyNoteSenderRes.matched, false);
+  clearLearnedKeywords();
+
+  // Verify excludeFromExpenseReport: deducts wallet balance, excluded from cashflow/budget/calendar/MoM
+  const dbName = `iet_cat_v3_mig_${Date.now()}`;
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const name of ['wallets', 'categories', 'category_rules', 'notification_records', 'transactions', 'budgets', 'recurring_rules', 'settings', 'sync_outbox']) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(['categories', 'settings'], 'readwrite');
+      tx.objectStore('categories').put({ id: 'cat_bills', type: 'expense', nameVi: 'Hóa đơn & Viễn thông', nameEn: 'Bills & Telecom', icon: 'receipt', color: '#8B5CF6', sortOrder: 4, isSystem: true });
+      tx.objectStore('categories').put({ id: 'cat_family', type: 'expense', nameVi: 'Gia đình & Hiếu hỉ', nameEn: 'Family & Gifts', icon: 'gift', color: '#D946EF', sortOrder: 8, isSystem: true });
+      tx.objectStore('categories').put({ id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 10, isSystem: true });
+      tx.objectStore('settings').put({ id: 'user_settings', language: 'vi', theme: 'dark', walletsMigratedV2: true });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  const snap = await store.getSnapshot();
+  assert(snap.categories.some((c) => c.id === 'cat_savings' && c.excludeFromExpenseReport === true), 'Migration must add cat_savings');
+  assert(snap.categories.some((c) => c.id === 'cat_debt'), 'Migration must add cat_debt');
+  assertEqual(snap.categories.find((c) => c.id === 'cat_bills').nameVi, 'Hóa đơn');
+  assertEqual(snap.categories.find((c) => c.id === 'cat_family').nameVi, 'Gia đình');
+  assert(snap.rules.some((r) => r.keywordNormalized === 'tien phuong' && r.categoryId === 'cat_savings'), 'Migration must seed tien phuong rule');
+
+  await store.addWallet({ id: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 21_960_663 });
+  await store.addManualTransaction({ type: 'expense', amount: 6_000_000, walletId: 'wallet_bidv', categoryId: 'cat_savings', note: 'Tiền phường tháng 12', occurredAt: '2026-12-20T21:16:00+07:00' });
+  await store.addManualTransaction({ type: 'expense', amount: 50_000, walletId: 'wallet_bidv', categoryId: 'cat_food', note: 'Phở', occurredAt: '2026-12-20T08:00:00+07:00' });
+
+  const s1 = await store.getSnapshot();
+  const bidvSum = computeWalletSummaries(s1.wallets, s1.transactions, s1.notificationRecords).find((w) => w.id === 'wallet_bidv');
+  assertEqual(bidvSum.approvedBalance, 15_910_663, 'Wallet balance MUST still deduct excluded category');
+
+  const cf1 = computeCashflowSummary(s1.transactions, '2026-12', s1.categories);
+  assertEqual(cf1.expense, 50_000, 'Cashflow expense must exclude cat_savings');
+  const cal1 = buildMonthlyCalendarGrid('2026-12', s1.transactions, s1.categories);
+  assertEqual(cal1.totalExpense, 50_000, 'Calendar totalExpense must exclude cat_savings');
+  const bud1 = computeBudgetProgress([{ id: 'b1', monthKey: 'default', categoryId: null, limitAmount: 5_000_000 }], s1.transactions, s1.categories, '2026-12');
+  assertEqual(bud1[0].spent, 50_000, 'Overall budget must exclude cat_savings');
+  const mom1 = computeMonthOverMonth(s1.transactions, s1.categories, '2026-12');
+  assertEqual(mom1.currentTotal, 50_000, 'MoM total must exclude cat_savings');
+  assert(!mom1.categoryDeltas.some((d) => d.category.id === 'cat_savings'), 'MoM deltas must exclude cat_savings');
+
+  await store.updateCategory('cat_savings', { excludeFromExpenseReport: false });
+  const s2 = await store.getSnapshot();
+  const cf2 = computeCashflowSummary(s2.transactions, '2026-12', s2.categories);
+  assertEqual(cf2.expense, 6_050_000, 'Toggling excludeFromExpenseReport off must include cat_savings in reports');
+
+  store.db?.close();
+  if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
+    indexedDB.deleteDatabase(dbName);
+  }
 });
 
 const passed = results.filter((r) => r.ok).length;

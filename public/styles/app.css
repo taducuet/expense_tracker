@@ -3447,7 +3447,7 @@ html[data-theme="dark"] .cat-filter-btn.active {
 }
 
 .cat-tile {
-  min-height: 72px;
+  min-height: 76px;
   padding: 8px 6px;
   border-radius: 12px;
   background: var(--surface-elevated);
@@ -3468,13 +3468,17 @@ html[data-theme="dark"] .cat-filter-btn.active {
 
 .cat-tile-label {
   width: 100%;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--text-primary);
   text-align: center;
-  white-space: nowrap;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
 }
 
 .review-toolbar-row {

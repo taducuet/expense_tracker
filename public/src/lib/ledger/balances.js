@@ -97,15 +97,32 @@ export function computeWalletSummaries(wallets, transactions = [], notificationR
 }
 
 /**
- * Compute monthly income, expense, net cashflow (strictly excluding transfers), and category breakdown.
+ * Return a Set of category IDs marked `excludeFromExpenseReport: true`.
+ * @param {Array<object>} [categories=[]]
+ * @returns {Set<string>}
+ */
+function buildExcludedExpenseCategorySet(categories = []) {
+  const excluded = new Set();
+  for (const c of Array.isArray(categories) ? categories : []) {
+    if (c && c.excludeFromExpenseReport === true && c.id) {
+      excluded.add(c.id);
+    }
+  }
+  return excluded;
+}
+
+/**
+ * Compute monthly income, expense, net cashflow (strictly excluding transfers and excluded categories), and category breakdown.
  * @param {Array<object>} transactions
  * @param {string} monthKey
+ * @param {Array<object>} [categories=[]]
  */
-export function computeCashflowSummary(transactions = [], monthKey) {
+export function computeCashflowSummary(transactions = [], monthKey, categories = []) {
   let income = 0;
   let expense = 0;
   const byCategory = new Map();
   const byDay = new Map();
+  const excludedCatIds = buildExcludedExpenseCategorySet(categories);
 
   for (const tx of transactions) {
     if (toMonthKey(tx.occurredAt) !== monthKey) continue;
@@ -118,13 +135,15 @@ export function computeCashflowSummary(transactions = [], monthKey) {
     if (tx.type === 'income') {
       income += amt;
       dayBucket.income += amt;
+      byDay.set(day, dayBucket);
     } else if (tx.type === 'expense') {
+      const catId = tx.categoryId || 'cat_other_exp';
+      if (excludedCatIds.has(catId)) continue;
       expense += amt;
       dayBucket.expense += amt;
-      const catId = tx.categoryId || 'cat_other_exp';
       byCategory.set(catId, (byCategory.get(catId) || 0) + amt);
+      byDay.set(day, dayBucket);
     }
-    byDay.set(day, dayBucket);
   }
 
   return {
@@ -140,11 +159,12 @@ export function computeCashflowSummary(transactions = [], monthKey) {
 
 /**
  * Build a Monday-first (T2..CN) monthly calendar grid aggregating daily income/expense
- * (strictly excluding transfers from totals) while attaching all day transactions for drill-down.
+ * (strictly excluding transfers and excluded categories from totals) while attaching all day transactions for drill-down.
  * @param {string} monthKey - 'YYYY-MM'
  * @param {Array<object>} [transactions=[]]
+ * @param {Array<object>} [categories=[]]
  */
-export function buildMonthlyCalendarGrid(monthKey, transactions = []) {
+export function buildMonthlyCalendarGrid(monthKey, transactions = [], categories = []) {
   const [year, month] = String(monthKey || '').split('-').map(Number);
   if (!year || !month) {
     return {
@@ -164,6 +184,7 @@ export function buildMonthlyCalendarGrid(monthKey, transactions = []) {
   const daysInMonth = new Date(year, month, 0).getDate();
   const firstDow = new Date(year, month - 1, 1).getDay(); // 0=Sun..6=Sat
   const leadingBlanks = (firstDow + 6) % 7; // Mon=0..Sun=6
+  const excludedCatIds = buildExcludedExpenseCategorySet(categories);
 
   const days = [];
   for (let day = 1; day <= daysInMonth; day++) {
@@ -197,6 +218,7 @@ export function buildMonthlyCalendarGrid(monthKey, transactions = []) {
       cell.income += amt;
       totalIncome += amt;
     } else if (tx.type === 'expense') {
+      if (excludedCatIds.has(tx.categoryId || 'cat_other_exp')) continue;
       cell.expense += amt;
       totalExpense += amt;
     }
@@ -220,7 +242,7 @@ export function buildMonthlyCalendarGrid(monthKey, transactions = []) {
  * Compute monthly budget progress and 80%/100% alert status.
  */
 export function computeBudgetProgress(budgets = [], transactions = [], categories = [], monthKey) {
-  const cashflow = computeCashflowSummary(transactions, monthKey);
+  const cashflow = computeCashflowSummary(transactions, monthKey, categories);
   const activeBudgets = new Map();
 
   // 'default' budgets apply unless overridden by a month-specific budget
@@ -261,8 +283,8 @@ export function computeBudgetProgress(budgets = [], transactions = [], categorie
  */
 export function computeMonthOverMonth(transactions = [], categories = [], currentMonthKey) {
   const prevMonthKey = getPreviousMonthKey(currentMonthKey);
-  const current = computeCashflowSummary(transactions, currentMonthKey);
-  const previous = computeCashflowSummary(transactions, prevMonthKey);
+  const current = computeCashflowSummary(transactions, currentMonthKey, categories);
+  const previous = computeCashflowSummary(transactions, prevMonthKey, categories);
 
   // Build cumulative 1..31 curves
   const paceSeries = [];
@@ -274,7 +296,7 @@ export function computeMonthOverMonth(transactions = [], categories = [], curren
     paceSeries.push({ day: d, currentCum: cumCurr, previousCum: cumPrev });
   }
 
-  const expenseCats = categories.filter((c) => c.type === 'expense');
+  const expenseCats = categories.filter((c) => c.type === 'expense' && !c.excludeFromExpenseReport);
   const categoryDeltas = [];
   for (const cat of expenseCats) {
     const currAmt = current.byCategory.get(cat.id) || 0;
@@ -326,7 +348,9 @@ export function buildDailyReminderSnapshot(snapshot, options = {}) {
   const dateYYYYMMDD = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
   const transactions = Array.isArray(snapshot?.transactions) ? snapshot.transactions : [];
   const walletsRaw = Array.isArray(snapshot?.wallets) ? snapshot.wallets : [];
+  const categories = Array.isArray(snapshot?.categories) ? snapshot.categories : [];
   const notificationRecords = Array.isArray(snapshot?.notificationRecords) ? snapshot.notificationRecords : [];
+  const excludedCatIds = buildExcludedExpenseCategorySet(categories);
 
   let totalExpense = 0;
   let totalIncome = 0;
@@ -337,7 +361,9 @@ export function buildDailyReminderSnapshot(snapshot, options = {}) {
     txCount += 1;
     const amt = Math.round(Number(tx.amount) || 0);
     if (tx.type === 'expense') {
-      totalExpense += amt;
+      if (!excludedCatIds.has(tx.categoryId || 'cat_other_exp')) {
+        totalExpense += amt;
+      }
     } else if (tx.type === 'income') {
       totalIncome += amt;
     }

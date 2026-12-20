@@ -113,19 +113,21 @@ export const DEFAULT_CATEGORIES = [
   { id: 'cat_food', type: 'expense', nameVi: 'Ăn uống', nameEn: 'Food & Drink', icon: 'utensils', color: '#F97316', sortOrder: 1, isSystem: true },
   { id: 'cat_transport', type: 'expense', nameVi: 'Di chuyển', nameEn: 'Transport', icon: 'car', color: '#0EA5E9', sortOrder: 2, isSystem: true },
   { id: 'cat_shopping', type: 'expense', nameVi: 'Mua sắm', nameEn: 'Shopping', icon: 'bag', color: '#EC4899', sortOrder: 3, isSystem: true },
-  { id: 'cat_bills', type: 'expense', nameVi: 'Hóa đơn & Viễn thông', nameEn: 'Bills & Telecom', icon: 'receipt', color: '#8B5CF6', sortOrder: 4, isSystem: true },
+  { id: 'cat_bills', type: 'expense', nameVi: 'Hóa đơn', nameEn: 'Bills', icon: 'receipt', color: '#8B5CF6', sortOrder: 4, isSystem: true },
   { id: 'cat_housing', type: 'expense', nameVi: 'Nhà cửa', nameEn: 'Housing', icon: 'house', color: '#14B8A6', sortOrder: 5, isSystem: true },
   { id: 'cat_entertainment', type: 'expense', nameVi: 'Giải trí', nameEn: 'Entertainment', icon: 'film', color: '#6366F1', sortOrder: 6, isSystem: true },
   { id: 'cat_health', type: 'expense', nameVi: 'Sức khỏe', nameEn: 'Health', icon: 'heart', color: '#EF4444', sortOrder: 7, isSystem: true },
-  { id: 'cat_family', type: 'expense', nameVi: 'Gia đình & Hiếu hỉ', nameEn: 'Family & Gifts', icon: 'gift', color: '#D946EF', sortOrder: 8, isSystem: true },
+  { id: 'cat_family', type: 'expense', nameVi: 'Gia đình', nameEn: 'Family', icon: 'gift', color: '#D946EF', sortOrder: 8, isSystem: true },
   { id: 'cat_education', type: 'expense', nameVi: 'Học tập', nameEn: 'Education', icon: 'graduation', color: '#06B6D4', sortOrder: 9, isSystem: true },
-  { id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 10, isSystem: true },
+  { id: 'cat_savings', type: 'expense', nameVi: 'Tích lũy & Tiết kiệm', nameEn: 'Savings & Accumulation', icon: 'piggyBank', color: '#10B981', sortOrder: 10, isSystem: true, excludeFromExpenseReport: true },
+  { id: 'cat_debt', type: 'expense', nameVi: 'Vay & Trả nợ', nameEn: 'Loans & Debt', icon: 'repeat', color: '#F59E0B', sortOrder: 11, isSystem: true, excludeFromExpenseReport: false },
+  { id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 12, isSystem: true },
 
   // Income categories
-  { id: 'cat_salary', type: 'income', nameVi: 'Lương', nameEn: 'Salary', icon: 'coins', color: '#10B981', sortOrder: 11, isSystem: true },
-  { id: 'cat_bonus', type: 'income', nameVi: 'Thưởng', nameEn: 'Bonus', icon: 'sparkles', color: '#22C55E', sortOrder: 12, isSystem: true },
-  { id: 'cat_interest', type: 'income', nameVi: 'Lãi & Hoàn tiền', nameEn: 'Interest & Cashback', icon: 'trendUp', color: '#06B6D4', sortOrder: 13, isSystem: true },
-  { id: 'cat_other_inc', type: 'income', nameVi: 'Thu khác', nameEn: 'Other Income', icon: 'tag', color: '#3B82F6', sortOrder: 14, isSystem: true },
+  { id: 'cat_salary', type: 'income', nameVi: 'Lương', nameEn: 'Salary', icon: 'coins', color: '#10B981', sortOrder: 13, isSystem: true },
+  { id: 'cat_bonus', type: 'income', nameVi: 'Thưởng', nameEn: 'Bonus', icon: 'sparkles', color: '#22C55E', sortOrder: 14, isSystem: true },
+  { id: 'cat_interest', type: 'income', nameVi: 'Lãi & Hoàn tiền', nameEn: 'Interest & Cashback', icon: 'trendUp', color: '#06B6D4', sortOrder: 15, isSystem: true },
+  { id: 'cat_other_inc', type: 'income', nameVi: 'Thu khác', nameEn: 'Other Income', icon: 'tag', color: '#3B82F6', sortOrder: 16, isSystem: true },
 ];
 
 const SEED_KEYWORDS = [
@@ -253,6 +255,35 @@ const SEED_KEYWORDS = [
   ['tra lai', 'cat_interest', 'income'],
   ['tien lai', 'cat_interest', 'income'],
   ['interest', 'cat_interest', 'income'],
+  ['boc ho', 'cat_other_inc', 'income'],
+  ['hot hui', 'cat_other_inc', 'income'],
+  ['lay phuong', 'cat_other_inc', 'income'],
+  ['thu no', 'cat_other_inc', 'income'],
+
+  // Savings & Accumulation (Tích lũy & Tiết kiệm)
+  ['phuong', 'cat_savings', 'expense'],
+  ['tien phuong', 'cat_savings', 'expense'],
+  ['dong phuong', 'cat_savings', 'expense'],
+  ['choi phuong', 'cat_savings', 'expense'],
+  ['ho', 'cat_savings', 'expense'],
+  ['choi ho', 'cat_savings', 'expense'],
+  ['dong ho', 'cat_savings', 'expense'],
+  ['hui', 'cat_savings', 'expense'],
+  ['dong hui', 'cat_savings', 'expense'],
+  ['tiet kiem', 'cat_savings', 'expense'],
+  ['gui tiet kiem', 'cat_savings', 'expense'],
+  ['tich luy', 'cat_savings', 'expense'],
+  ['mua vang', 'cat_savings', 'expense'],
+  ['chung khoan', 'cat_savings', 'expense'],
+  ['dau tu', 'cat_savings', 'expense'],
+  ['bo heo', 'cat_savings', 'expense'],
+
+  // Loans & Debt (Vay & Trả nợ)
+  ['tra no', 'cat_debt', 'expense'],
+  ['cho vay', 'cat_debt', 'expense'],
+  ['muon tien', 'cat_debt', 'expense'],
+  ['tra gop', 'cat_debt', 'expense'],
+  ['thanh toan the tin dung', 'cat_debt', 'expense'],
 ];
 
 export const DEFAULT_CATEGORY_RULES = SEED_KEYWORDS.map(([keyword, categoryId, type], idx) => ({
