@@ -274,7 +274,7 @@ export function renderSubPickerSheet(state) {
     const type = txEditDraft?.type === 'income' ? 'income' : 'expense';
     const cats = snapshot.categories.filter((c) => c.type === type);
     return `
-      <div class="sheet-body">
+      <div class="sheet-body sheet-body--cat-picker">
         <div class="sheet-drag-handle" aria-hidden="true"></div>
         <div class="card-header" style="margin-bottom:0;">
           <div class="card-header-main">
@@ -407,7 +407,7 @@ export function renderSubPickerSheet(state) {
     if (!item) return '';
     const cats = snapshot.categories.filter((c) => c.type === (item.type === 'income' ? 'income' : 'expense'));
     return `
-      <div class="sheet-body">
+      <div class="sheet-body sheet-body--cat-picker">
         <div class="sheet-drag-handle" aria-hidden="true"></div>
         <div class="card-header" style="margin-bottom:0;">
           <div class="card-header-main">
@@ -481,7 +481,7 @@ export function renderSubPickerSheet(state) {
     const txType = splitBill?.txType === 'income' ? 'income' : 'expense';
     const cats = snapshot.categories.filter((c) => c.type === txType);
     return `
-      <div class="sheet-body">
+      <div class="sheet-body sheet-body--cat-picker">
         <div class="sheet-drag-handle" aria-hidden="true"></div>
         <div class="card-header" style="margin-bottom:0;">
           <div class="card-header-main">

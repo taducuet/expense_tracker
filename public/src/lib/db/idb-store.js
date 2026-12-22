@@ -146,6 +146,7 @@ export class LocalLedgerStore {
       await this.migrateLegacyDefaultWallets();
       await this.migrateDefaultCategoriesV3();
       await this.migrateDefaultCategoriesV4();
+      await this.migrateDefaultCategoriesV5();
       await this.cleanupDuplicatePendingNotifications();
       return this;
     })();
@@ -427,6 +428,101 @@ export class LocalLedgerStore {
         ...(settings || DEFAULT_SETTINGS),
         id: 'user_settings',
         categoriesMigratedV4: true,
+        updatedAt: nowIso,
+      });
+    });
+  }
+
+  async migrateDefaultCategoriesV5() {
+    const settings = await txRequest(this.db, 'settings', 'readonly', (s) => s.get('user_settings'));
+    if (settings?.categoriesMigratedV5) return;
+
+    const [existingCats, existingRules] = await Promise.all([
+      txRequest(this.db, 'categories', 'readonly', (s) => s.getAll()),
+      txRequest(this.db, 'category_rules', 'readonly', (s) => s.getAll()),
+    ]);
+
+    const normName = (str) =>
+      String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const nowIso = new Date().toISOString();
+    const catById = new Map(existingCats.map((c) => [c.id, c]));
+    const catByTypeAndName = new Map();
+    for (const c of existingCats) {
+      const nVi = normName(c.nameVi);
+      const nEn = normName(c.nameEn);
+      if (nVi) catByTypeAndName.set(`${c.type}:${nVi}`, c);
+      if (nEn) catByTypeAndName.set(`${c.type}:${nEn}`, c);
+    }
+
+    const resolvedCatIdMap = new Map();
+    const catsToPut = [];
+    for (const def of DEFAULT_CATEGORIES) {
+      const byId = catById.get(def.id);
+      const byNameVi = catByTypeAndName.get(`${def.type}:${normName(def.nameVi)}`);
+      const byNameEn = catByTypeAndName.get(`${def.type}:${normName(def.nameEn)}`);
+      const matched = byId || byNameVi || byNameEn || null;
+      if (matched) {
+        resolvedCatIdMap.set(def.id, matched.id);
+      } else {
+        resolvedCatIdMap.set(def.id, def.id);
+        catsToPut.push({ ...def, updatedAt: nowIso });
+      }
+    }
+
+    const otherExpCat = catById.get('cat_other_exp');
+    if (otherExpCat && (otherExpCat.sortOrder || 0) <= 16) {
+      catsToPut.push({ ...otherExpCat, sortOrder: 17, updatedAt: nowIso });
+    }
+    const otherIncCat = catById.get('cat_other_inc');
+    if (otherIncCat && (otherIncCat.sortOrder || 0) <= 22) {
+      catsToPut.push({ ...otherIncCat, sortOrder: 23, updatedAt: nowIso });
+    }
+
+    const existingRuleByKey = new Map(
+      existingRules.map((r) => [`${r.type || ''}:${r.keywordNormalized || ''}`, r])
+    );
+    const rulesToPut = [];
+    for (const r of DEFAULT_CATEGORY_RULES) {
+      const key = `${r.type}:${r.keywordNormalized}`;
+      const targetCatId = resolvedCatIdMap.get(r.categoryId) || r.categoryId;
+      const existing = existingRuleByKey.get(key);
+      if (!existing) {
+        rulesToPut.push({ ...r, categoryId: targetCatId, updatedAt: nowIso });
+      } else if (existing.source === 'seed' && existing.categoryId !== targetCatId) {
+        rulesToPut.push({ ...existing, categoryId: targetCatId, updatedAt: nowIso });
+      }
+    }
+
+    const storeNames = ['settings'];
+    if (catsToPut.length > 0) storeNames.push('categories');
+    if (rulesToPut.length > 0) storeNames.push('category_rules');
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(storeNames, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+
+      if (catsToPut.length > 0) {
+        const cStore = tx.objectStore('categories');
+        for (const c of catsToPut) cStore.put(c);
+      }
+      if (rulesToPut.length > 0) {
+        const rStore = tx.objectStore('category_rules');
+        for (const r of rulesToPut) rStore.put(r);
+      }
+      tx.objectStore('settings').put({
+        ...(settings || DEFAULT_SETTINGS),
+        id: 'user_settings',
+        categoriesMigratedV5: true,
         updatedAt: nowIso,
       });
     });

@@ -48,6 +48,9 @@ export const CATEGORY_ICON_OPTIONS = [
   'sparkles',
   'trendUp',
   'briefcase',
+  'laptop',
+  'creditCard',
+  'arrowDownLeft',
   'percent',
   'tag',
 ];

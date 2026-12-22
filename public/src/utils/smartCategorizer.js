@@ -177,7 +177,7 @@ export const SMART_KEYWORD_RULES = {
     ['ga luoc', 'cat_food'],
     ['uc ga', 'cat_food'],
 
-    // Transport
+    // Transport (commuting only)
     ['xang', 'cat_transport'],
     ['do xang', 'cat_transport'],
     ['grab', 'cat_transport'],
@@ -185,10 +185,42 @@ export const SMART_KEYWORD_RULES = {
     ['xanh sm', 'cat_transport'],
     ['taxi', 'cat_transport'],
     ['gui xe', 'cat_transport'],
-    ['sua xe', 'cat_transport'],
-    ['rua xe', 'cat_transport'],
     ['ve xe', 'cat_transport'],
-    ['ve may bay', 'cat_transport'],
+    ['xe buyt', 'cat_transport'],
+    ['tau', 'cat_transport'],
+
+    // Vehicle & Maintenance (Xe cộ & Bảo dưỡng)
+    ['sua xe', 'cat_vehicle'],
+    ['bao duong', 'cat_vehicle'],
+    ['thay dau', 'cat_vehicle'],
+    ['thay nhot', 'cat_vehicle'],
+    ['rua xe', 'cat_vehicle'],
+    ['va xe', 'cat_vehicle'],
+    ['thay lop', 'cat_vehicle'],
+    ['phu tung', 'cat_vehicle'],
+    ['bao hiem xe', 'cat_vehicle'],
+    ['dang kiem', 'cat_vehicle'],
+    ['motor', 'cat_vehicle'],
+    ['gara', 'cat_vehicle'],
+
+    // Personal Care (Chăm sóc cá nhân)
+    ['cat toc', 'cat_personal_care'],
+    ['goi dau', 'cat_personal_care'],
+    ['dau goi', 'cat_personal_care'],
+    ['sua tam', 'cat_personal_care'],
+    ['sua rua mat', 'cat_personal_care'],
+    ['gillet', 'cat_personal_care'],
+    ['gillette', 'cat_personal_care'],
+    ['dao cao', 'cat_personal_care'],
+    ['kem danh rang', 'cat_personal_care'],
+    ['my pham', 'cat_personal_care'],
+    ['skincare', 'cat_personal_care'],
+    ['nuoc hoa', 'cat_personal_care'],
+    ['spa', 'cat_personal_care'],
+    ['dau xa', 'cat_personal_care'],
+    ['xa phong', 'cat_personal_care'],
+    ['ban chai', 'cat_personal_care'],
+    ['cham soc', 'cat_personal_care'],
 
     // Shopping
     ['shopee', 'cat_shopping'],
@@ -215,23 +247,12 @@ export const SMART_KEYWORD_RULES = {
     ['do gia dung', 'cat_shopping'],
     ['do dung', 'cat_shopping'],
     ['noi that', 'cat_shopping'],
-    ['gillet', 'cat_shopping'],
-    ['gillette', 'cat_shopping'],
-    ['dao cao', 'cat_shopping'],
-    ['dau goi', 'cat_shopping'],
-    ['dau xa', 'cat_shopping'],
-    ['sua tam', 'cat_shopping'],
-    ['xa phong', 'cat_shopping'],
-    ['kem danh rang', 'cat_shopping'],
-    ['ban chai', 'cat_shopping'],
     ['giay ve sinh', 'cat_shopping'],
     ['khan giay', 'cat_shopping'],
     ['giay an', 'cat_shopping'],
     ['nuoc giat', 'cat_shopping'],
     ['nuoc xa', 'cat_shopping'],
     ['nuoc rua chen', 'cat_shopping'],
-    ['my pham', 'cat_shopping'],
-    ['cham soc', 'cat_shopping'],
     ['pin', 'cat_shopping'],
     ['sac', 'cat_shopping'],
     ['cap', 'cat_shopping'],
@@ -280,8 +301,38 @@ export const SMART_KEYWORD_RULES = {
     ['nap game', 'cat_entertainment'],
     ['karaoke', 'cat_entertainment'],
     ['bi a', 'cat_entertainment'],
-    ['netflix', 'cat_entertainment'],
-    ['spotify', 'cat_entertainment'],
+
+    // Subscriptions & Services (Dịch vụ & Đăng ký)
+    ['netflix', 'cat_subscriptions'],
+    ['spotify', 'cat_subscriptions'],
+    ['icloud', 'cat_subscriptions'],
+    ['youtube', 'cat_subscriptions'],
+    ['chatgpt', 'cat_subscriptions'],
+    ['gemini', 'cat_subscriptions'],
+    ['claude', 'cat_subscriptions'],
+    ['google one', 'cat_subscriptions'],
+    ['adobe', 'cat_subscriptions'],
+    ['domain', 'cat_subscriptions'],
+    ['hosting', 'cat_subscriptions'],
+    ['gia han', 'cat_subscriptions'],
+
+    // Travel (Du lịch)
+    ['du lich', 'cat_travel'],
+    ['khach san', 'cat_travel'],
+    ['hotel', 'cat_travel'],
+    ['homestay', 'cat_travel'],
+    ['ve may bay', 'cat_travel'],
+    ['agoda', 'cat_travel'],
+    ['booking', 'cat_travel'],
+    ['traveloka', 'cat_travel'],
+    ['resort', 'cat_travel'],
+
+    // Work (Công việc)
+    ['tiep khach', 'cat_work'],
+    ['van phong pham', 'cat_work'],
+    ['in an', 'cat_work'],
+    ['cong tac', 'cat_work'],
+    ['phan mem', 'cat_work'],
 
     // Family & Gifts
     ['me', 'cat_family'],
@@ -326,11 +377,18 @@ export const SMART_KEYWORD_RULES = {
     ['hoan tien', 'cat_interest'],
     ['cashback', 'cat_interest'],
     ['tra lai', 'cat_interest'],
-    ['tra no', 'cat_other_inc'],
+    ['freelance', 'cat_side_income'],
+    ['lam them', 'cat_side_income'],
+    ['ban do', 'cat_side_income'],
+    ['hoa hong', 'cat_side_income'],
+    ['tra no', 'cat_debt_repay'],
+    ['hoan ung', 'cat_debt_repay'],
+    ['chia bill', 'cat_debt_repay'],
+    ['tra tien', 'cat_debt_repay'],
+    ['thu no', 'cat_debt_repay'],
     ['boc ho', 'cat_other_inc'],
     ['hot hui', 'cat_other_inc'],
     ['lay phuong', 'cat_other_inc'],
-    ['thu no', 'cat_other_inc'],
   ],
 };
 
@@ -433,12 +491,33 @@ function matchBestKeyword(normText, entries, basePriority) {
   return best;
 }
 
+const DEFAULT_CATEGORY_NAME_ALIASES = {
+  cat_vehicle: ['xe co bao duong', 'xe co', 'bao duong', 'vehicle maintenance'],
+  cat_personal_care: ['cham soc ca nhan', 'personal care'],
+  cat_subscriptions: ['dich vu dang ky', 'subscriptions services', 'subscriptions'],
+  cat_travel: ['du lich', 'travel'],
+  cat_work: ['cong viec', 'work'],
+  cat_side_income: ['thu nhap phu', 'side income'],
+  cat_debt_repay: ['thu no hoan ung', 'thu no', 'tra no', 'hoan ung', 'debt collection reimbursement'],
+};
+
 function resolveValidCategoryId(candidateId, type, categories = []) {
   if (!categories || categories.length === 0) return candidateId;
   const ofType = categories.filter((c) => c.type === type);
   if (ofType.length === 0) return candidateId;
   const exact = ofType.find((c) => c.id === candidateId);
-  return exact ? exact.id : null;
+  if (exact) return exact.id;
+
+  const aliases = DEFAULT_CATEGORY_NAME_ALIASES[candidateId];
+  if (aliases) {
+    const byName = ofType.find((c) => {
+      const nVi = normalizeVietnamese(c.nameVi);
+      const nEn = normalizeVietnamese(c.nameEn);
+      return aliases.includes(nVi) || aliases.includes(nEn);
+    });
+    if (byName) return byName.id;
+  }
+  return null;
 }
 
 /**
@@ -488,17 +567,6 @@ export function smartCategorize({
     categoryId,
     hitCount: 1,
   }));
-
-  // For income `tra no`, prefer a custom category named "Trả nợ" / "Thu nợ" if the user created one
-  const ofTypeCats = (categories || []).filter((c) => c.type === type);
-  if (type === 'income') {
-    const customDebtCat = ofTypeCats.find((c) => /\b(tra no|thu no)\b/.test(normalizeVietnamese(`${c.nameVi} ${c.nameEn}`)));
-    if (customDebtCat) {
-      for (const item of builtInEntries) {
-        if (item.kw === 'tra no') item.categoryId = customDebtCat.id;
-      }
-    }
-  }
 
   const idbEntries = (idbRules || [])
     .filter((r) => r.type === type && r.keywordNormalized && r.categoryId)

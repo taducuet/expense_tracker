@@ -1311,10 +1311,10 @@ await test('parseItemizedNote detects shared prefix, VN shorthands, and maps ite
   assertEqual(res.isExact, true);
   assertEqual(res.items[0].label, 'Gillet');
   assertEqual(res.items[0].amount, 35_000);
-  assertEqual(res.items[0].categoryId, 'cat_shopping');
+  assertEqual(res.items[0].categoryId, 'cat_personal_care');
   assertEqual(res.items[1].label, 'Dầu gội');
   assertEqual(res.items[1].amount, 165_000);
-  assertEqual(res.items[1].categoryId, 'cat_shopping');
+  assertEqual(res.items[1].categoryId, 'cat_personal_care');
   assertEqual(res.items[2].label, 'Trứng gà');
   assertEqual(res.items[2].amount, 48_000);
   assertEqual(res.items[2].categoryId, 'cat_food');
@@ -1746,7 +1746,7 @@ await test('Default savings/debt categories, excludeFromExpenseReport & unmatche
     assertEqual(res.categoryId, 'cat_debt', `Expected cat_debt for "${kw}"`);
   }
 
-  for (const kw of ['bốc họ', 'hốt hụi', 'lấy phường', 'thu nợ']) {
+  for (const kw of ['bốc họ', 'hốt hụi', 'lấy phường']) {
     const res = smartCategorize({ note: kw, type: 'income', categories: DEFAULT_CATEGORIES });
     assertEqual(res.matched, true, `Expected matched=true for "${kw}"`);
     assertEqual(res.categoryId, 'cat_other_inc', `Expected cat_other_inc for "${kw}"`);
@@ -1883,6 +1883,163 @@ await test('computeSavingsAccumulationSummary totals, savings wallets without do
   assertEqual(summary.monthlyBreakdown[0].payouts, 12_000_000);
   assertEqual(summary.monthlyBreakdown[1].monthKey, '2026-11');
   assertEqual(summary.monthlyBreakdown[1].contributed, 5_000_000);
+});
+
+// 32. 7 new Vietnamese personal finance categories, updated smartCategorizer rules & safe V5 migration
+await test('7 new categories, updated smartCategorizer rules & non-destructive V5 migration', async () => {
+  const expectedNew = [
+    ['cat_vehicle', 'expense', 'Xe cộ & Bảo dưỡng', 'wrench'],
+    ['cat_personal_care', 'expense', 'Chăm sóc cá nhân', 'sparkles'],
+    ['cat_subscriptions', 'expense', 'Dịch vụ & Đăng ký', 'creditCard'],
+    ['cat_travel', 'expense', 'Du lịch', 'plane'],
+    ['cat_work', 'expense', 'Công việc', 'briefcase'],
+    ['cat_side_income', 'income', 'Thu nhập phụ', 'laptop'],
+    ['cat_debt_repay', 'income', 'Thu nợ & Hoàn ứng', 'arrowDownLeft'],
+  ];
+  for (const [id, type, nameVi, iconName] of expectedNew) {
+    const found = DEFAULT_CATEGORIES.find((c) => c.id === id);
+    assert(Boolean(found), `Missing default category ${id}`);
+    assertEqual(found.type, type, `Type mismatch for ${id}`);
+    assertEqual(found.nameVi, nameVi, `Name mismatch for ${id}`);
+    assertEqual(found.icon, iconName, `Icon mismatch for ${id}`);
+  }
+
+  clearLearnedKeywords();
+
+  const cases = [
+    ['expense', 'Sửa xe', '', 'cat_vehicle'],
+    ['expense', 'thay nhớt', '', 'cat_vehicle'],
+    ['expense', 'bảo dưỡng', '', 'cat_vehicle'],
+    ['expense', 'rửa xe', '', 'cat_vehicle'],
+    ['expense', 'vá xe', '', 'cat_vehicle'],
+    ['expense', 'thay lốp', '', 'cat_vehicle'],
+    ['expense', 'phụ tùng', '', 'cat_vehicle'],
+    ['expense', 'bảo hiểm xe', '', 'cat_vehicle'],
+    ['expense', 'đăng kiểm', '', 'cat_vehicle'],
+    ['expense', 'gara oto', '', 'cat_vehicle'],
+    ['expense', '', 'HKD SC NTL TRUONG HAI MOTOR, tai VPBank', 'cat_vehicle'],
+    ['expense', 'đổ xăng', '', 'cat_transport'],
+    ['expense', 'Grab đi làm', '', 'cat_transport'],
+    ['expense', 'xe buýt', '', 'cat_transport'],
+    ['expense', 'vé tàu', '', 'cat_transport'],
+    ['expense', 'gửi xe', '', 'cat_transport'],
+    ['expense', 'Cắt tóc', '', 'cat_personal_care'],
+    ['expense', 'Dầu gội', '', 'cat_personal_care'],
+    ['expense', 'sữa rửa mặt', '', 'cat_personal_care'],
+    ['expense', 'gillet', '', 'cat_personal_care'],
+    ['expense', 'dao cạo', '', 'cat_personal_care'],
+    ['expense', 'kem đánh răng', '', 'cat_personal_care'],
+    ['expense', 'mỹ phẩm', '', 'cat_personal_care'],
+    ['expense', 'skincare', '', 'cat_personal_care'],
+    ['expense', 'nước hoa', '', 'cat_personal_care'],
+    ['expense', 'spa', '', 'cat_personal_care'],
+    ['expense', 'Netflix', '', 'cat_subscriptions'],
+    ['expense', 'Spotify', '', 'cat_subscriptions'],
+    ['expense', 'iCloud', '', 'cat_subscriptions'],
+    ['expense', 'YouTube Premium', '', 'cat_subscriptions'],
+    ['expense', 'ChatGPT Plus', '', 'cat_subscriptions'],
+    ['expense', 'Gemini', '', 'cat_subscriptions'],
+    ['expense', 'Claude Pro', '', 'cat_subscriptions'],
+    ['expense', 'Google One', '', 'cat_subscriptions'],
+    ['expense', 'Adobe', '', 'cat_subscriptions'],
+    ['expense', 'domain', '', 'cat_subscriptions'],
+    ['expense', 'hosting', '', 'cat_subscriptions'],
+    ['expense', 'gia hạn gói tháng', '', 'cat_subscriptions'],
+    ['expense', 'Du lịch Đà Lạt', '', 'cat_travel'],
+    ['expense', 'khách sạn', '', 'cat_travel'],
+    ['expense', 'homestay', '', 'cat_travel'],
+    ['expense', 'vé máy bay', '', 'cat_travel'],
+    ['expense', 'Agoda', '', 'cat_travel'],
+    ['expense', 'Booking', '', 'cat_travel'],
+    ['expense', 'Traveloka', '', 'cat_travel'],
+    ['expense', 'resort', '', 'cat_travel'],
+    ['expense', 'Tiếp khách', '', 'cat_work'],
+    ['expense', 'văn phòng phẩm', '', 'cat_work'],
+    ['expense', 'in ấn', '', 'cat_work'],
+    ['expense', 'công tác', '', 'cat_work'],
+    ['expense', 'phần mềm', '', 'cat_work'],
+    ['income', 'Freelance thiết kế', '', 'cat_side_income'],
+    ['income', 'làm thêm cuối tuần', '', 'cat_side_income'],
+    ['income', 'bán đồ cũ', '', 'cat_side_income'],
+    ['income', 'hoa hồng', '', 'cat_side_income'],
+    ['income', 'bạn trả nợ', '', 'cat_debt_repay'],
+    ['income', 'công ty hoàn ứng', '', 'cat_debt_repay'],
+    ['income', 'chia bill', '', 'cat_debt_repay'],
+    ['income', 'trả tiền ăn trưa', '', 'cat_debt_repay'],
+    ['income', 'thu nợ', '', 'cat_debt_repay'],
+  ];
+  for (const [txType, note, rawText, expectedCatId] of cases) {
+    const res = smartCategorize({ note, rawText, type: txType, categories: DEFAULT_CATEGORIES });
+    assertEqual(res.matched, true, `Expected matched=true for [${txType}] "${note || rawText}"`);
+    assertEqual(res.categoryId, expectedCatId, `Expected ${expectedCatId} for [${txType}] "${note || rawText}", got ${res.categoryId}`);
+  }
+
+  // Safe non-destructive V5 migration test
+  const dbName = `iet_cat_v5_mig_${Date.now()}`;
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const sName of ['wallets', 'categories', 'transactions', 'notification_records', 'category_rules', 'budgets', 'recurring_rules', 'settings', 'sync_outbox']) {
+        if (!db.objectStoreNames.contains(sName)) db.createObjectStore(sName, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(['categories', 'category_rules', 'settings'], 'readwrite');
+      tx.objectStore('categories').put({ id: 'cat_transport', type: 'expense', nameVi: 'Di chuyển', nameEn: 'Transport', icon: 'car', color: '#0EA5E9', sortOrder: 2, isSystem: true });
+      tx.objectStore('categories').put({ id: 'cat_custom_travel', type: 'expense', nameVi: 'Du lịch', nameEn: 'Trips', icon: 'plane', color: '#0891B2', sortOrder: 11, isSystem: false });
+      tx.objectStore('categories').put({ id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 12, isSystem: true });
+      tx.objectStore('categories').put({ id: 'cat_other_inc', type: 'income', nameVi: 'Thu khác', nameEn: 'Other Income', icon: 'tag', color: '#3B82F6', sortOrder: 16, isSystem: true });
+      tx.objectStore('category_rules').put({ id: 'rule_seed_old_sua', keywordNormalized: 'sua xe', categoryId: 'cat_transport', type: 'expense', source: 'seed', hitCount: 1 });
+      tx.objectStore('category_rules').put({ id: 'rule_user_netflix', keywordNormalized: 'netflix', categoryId: 'cat_entertainment', type: 'expense', source: 'user_learned', hitCount: 4 });
+      tx.objectStore('settings').put({
+        id: 'user_settings',
+        language: 'vi',
+        theme: 'dark',
+        walletsMigratedV2: true,
+        categoriesMigratedV3: true,
+        categoriesMigratedV4: true,
+      });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  const snap = await store.getSnapshot();
+
+  assert(snap.categories.some((c) => c.id === 'cat_custom_travel' && c.nameEn === 'Trips'), 'Custom Du lịch must stay untouched');
+  assert(!snap.categories.some((c) => c.id === 'cat_travel'), 'Must not duplicate existing Du lịch category');
+  for (const id of ['cat_vehicle', 'cat_personal_care', 'cat_subscriptions', 'cat_work', 'cat_side_income', 'cat_debt_repay']) {
+    assert(snap.categories.some((c) => c.id === id), `V5 migration must add missing category ${id}`);
+  }
+  assertEqual(snap.categories.find((c) => c.id === 'cat_other_exp').sortOrder, 17);
+  assertEqual(snap.categories.find((c) => c.id === 'cat_other_inc').sortOrder, 23);
+
+  const suaXeRule = snap.rules.find((r) => r.type === 'expense' && r.keywordNormalized === 'sua xe');
+  assertEqual(suaXeRule.categoryId, 'cat_vehicle', 'Old seeded sua xe rule must migrate to cat_vehicle');
+  const netflixRule = snap.rules.find((r) => r.type === 'expense' && r.keywordNormalized === 'netflix');
+  assertEqual(netflixRule.categoryId, 'cat_entertainment', 'user_learned netflix rule must NOT be overwritten');
+  const homestayRule = snap.rules.find((r) => r.type === 'expense' && r.keywordNormalized === 'homestay');
+  assertEqual(homestayRule.categoryId, 'cat_custom_travel', 'New travel seed rule should bind to preserved custom Du lịch ID');
+
+  const resolvedCustomTravel = smartCategorize({
+    note: 'homestay đà lạt',
+    type: 'expense',
+    categories: snap.categories,
+  });
+  assertEqual(resolvedCustomTravel.categoryId, 'cat_custom_travel');
+
+  store.db?.close();
+  if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
+    indexedDB.deleteDatabase(dbName);
+  }
 });
 
 const passed = results.filter((r) => r.ok).length;

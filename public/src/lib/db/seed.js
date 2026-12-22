@@ -121,13 +121,20 @@ export const DEFAULT_CATEGORIES = [
   { id: 'cat_education', type: 'expense', nameVi: 'Học tập', nameEn: 'Education', icon: 'graduation', color: '#06B6D4', sortOrder: 9, isSystem: true },
   { id: 'cat_savings', type: 'expense', nameVi: 'Tích lũy & Tiết kiệm', nameEn: 'Savings & Accumulation', icon: 'piggyBank', color: '#10B981', sortOrder: 10, isSystem: true, excludeFromExpenseReport: false },
   { id: 'cat_debt', type: 'expense', nameVi: 'Vay & Trả nợ', nameEn: 'Loans & Debt', icon: 'repeat', color: '#F59E0B', sortOrder: 11, isSystem: true, excludeFromExpenseReport: false },
-  { id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 12, isSystem: true },
+  { id: 'cat_vehicle', type: 'expense', nameVi: 'Xe cộ & Bảo dưỡng', nameEn: 'Vehicle & Maintenance', icon: 'wrench', color: '#60A5FA', sortOrder: 12, isSystem: true },
+  { id: 'cat_personal_care', type: 'expense', nameVi: 'Chăm sóc cá nhân', nameEn: 'Personal Care', icon: 'sparkles', color: '#F43F5E', sortOrder: 13, isSystem: true },
+  { id: 'cat_subscriptions', type: 'expense', nameVi: 'Dịch vụ & Đăng ký', nameEn: 'Subscriptions & Services', icon: 'creditCard', color: '#818CF8', sortOrder: 14, isSystem: true },
+  { id: 'cat_travel', type: 'expense', nameVi: 'Du lịch', nameEn: 'Travel', icon: 'plane', color: '#22D3EE', sortOrder: 15, isSystem: true },
+  { id: 'cat_work', type: 'expense', nameVi: 'Công việc', nameEn: 'Work', icon: 'briefcase', color: '#FBBF24', sortOrder: 16, isSystem: true },
+  { id: 'cat_other_exp', type: 'expense', nameVi: 'Chi khác', nameEn: 'Other Expense', icon: 'tag', color: '#64748B', sortOrder: 17, isSystem: true },
 
   // Income categories
-  { id: 'cat_salary', type: 'income', nameVi: 'Lương', nameEn: 'Salary', icon: 'coins', color: '#10B981', sortOrder: 13, isSystem: true },
-  { id: 'cat_bonus', type: 'income', nameVi: 'Thưởng', nameEn: 'Bonus', icon: 'sparkles', color: '#22C55E', sortOrder: 14, isSystem: true },
-  { id: 'cat_interest', type: 'income', nameVi: 'Lãi & Hoàn tiền', nameEn: 'Interest & Cashback', icon: 'trendUp', color: '#06B6D4', sortOrder: 15, isSystem: true },
-  { id: 'cat_other_inc', type: 'income', nameVi: 'Thu khác', nameEn: 'Other Income', icon: 'tag', color: '#3B82F6', sortOrder: 16, isSystem: true },
+  { id: 'cat_salary', type: 'income', nameVi: 'Lương', nameEn: 'Salary', icon: 'coins', color: '#10B981', sortOrder: 18, isSystem: true },
+  { id: 'cat_bonus', type: 'income', nameVi: 'Thưởng', nameEn: 'Bonus', icon: 'sparkles', color: '#22C55E', sortOrder: 19, isSystem: true },
+  { id: 'cat_interest', type: 'income', nameVi: 'Lãi & Hoàn tiền', nameEn: 'Interest & Cashback', icon: 'trendUp', color: '#06B6D4', sortOrder: 20, isSystem: true },
+  { id: 'cat_side_income', type: 'income', nameVi: 'Thu nhập phụ', nameEn: 'Side Income', icon: 'laptop', color: '#34D399', sortOrder: 21, isSystem: true },
+  { id: 'cat_debt_repay', type: 'income', nameVi: 'Thu nợ & Hoàn ứng', nameEn: 'Debt Collection & Reimbursement', icon: 'arrowDownLeft', color: '#2DD4BF', sortOrder: 22, isSystem: true },
+  { id: 'cat_other_inc', type: 'income', nameVi: 'Thu khác', nameEn: 'Other Income', icon: 'tag', color: '#3B82F6', sortOrder: 23, isSystem: true },
 ];
 
 const SEED_KEYWORDS = [
@@ -160,19 +167,47 @@ const SEED_KEYWORDS = [
   ['winmart', 'cat_food', 'expense'],
   ['circle k', 'cat_food', 'expense'],
 
-  // Transport
+  // Transport (commuting only)
   ['grab', 'cat_transport', 'expense'],
   ['be', 'cat_transport', 'expense'],
   ['xanh sm', 'cat_transport', 'expense'],
   ['taxi', 'cat_transport', 'expense'],
   ['xang', 'cat_transport', 'expense'],
+  ['do xang', 'cat_transport', 'expense'],
   ['petrol', 'cat_transport', 'expense'],
   ['gui xe', 'cat_transport', 'expense'],
   ['parking', 'cat_transport', 'expense'],
-  ['ve may bay', 'cat_transport', 'expense'],
   ['ve xe', 'cat_transport', 'expense'],
-  ['sua xe', 'cat_transport', 'expense'],
-  ['rua xe', 'cat_transport', 'expense'],
+  ['xe buyt', 'cat_transport', 'expense'],
+  ['tau', 'cat_transport', 'expense'],
+
+  // Vehicle & Maintenance (Xe cộ & Bảo dưỡng)
+  ['sua xe', 'cat_vehicle', 'expense'],
+  ['bao duong', 'cat_vehicle', 'expense'],
+  ['thay dau', 'cat_vehicle', 'expense'],
+  ['thay nhot', 'cat_vehicle', 'expense'],
+  ['rua xe', 'cat_vehicle', 'expense'],
+  ['va xe', 'cat_vehicle', 'expense'],
+  ['thay lop', 'cat_vehicle', 'expense'],
+  ['phu tung', 'cat_vehicle', 'expense'],
+  ['bao hiem xe', 'cat_vehicle', 'expense'],
+  ['dang kiem', 'cat_vehicle', 'expense'],
+  ['motor', 'cat_vehicle', 'expense'],
+  ['gara', 'cat_vehicle', 'expense'],
+
+  // Personal Care (Chăm sóc cá nhân)
+  ['cat toc', 'cat_personal_care', 'expense'],
+  ['goi dau', 'cat_personal_care', 'expense'],
+  ['dau goi', 'cat_personal_care', 'expense'],
+  ['sua tam', 'cat_personal_care', 'expense'],
+  ['sua rua mat', 'cat_personal_care', 'expense'],
+  ['gillet', 'cat_personal_care', 'expense'],
+  ['dao cao', 'cat_personal_care', 'expense'],
+  ['kem danh rang', 'cat_personal_care', 'expense'],
+  ['my pham', 'cat_personal_care', 'expense'],
+  ['skincare', 'cat_personal_care', 'expense'],
+  ['nuoc hoa', 'cat_personal_care', 'expense'],
+  ['spa', 'cat_personal_care', 'expense'],
 
   // Shopping
   ['shopee', 'cat_shopping', 'expense'],
@@ -208,14 +243,42 @@ const SEED_KEYWORDS = [
   ['rent', 'cat_housing', 'expense'],
 
   // Entertainment
-  ['netflix', 'cat_entertainment', 'expense'],
-  ['spotify', 'cat_entertainment', 'expense'],
-  ['youtube', 'cat_entertainment', 'expense'],
   ['cgv', 'cat_entertainment', 'expense'],
   ['lotte cinema', 'cat_entertainment', 'expense'],
   ['xem phim', 'cat_entertainment', 'expense'],
   ['game', 'cat_entertainment', 'expense'],
-  ['du lich', 'cat_entertainment', 'expense'],
+
+  // Subscriptions & Services (Dịch vụ & Đăng ký)
+  ['netflix', 'cat_subscriptions', 'expense'],
+  ['spotify', 'cat_subscriptions', 'expense'],
+  ['icloud', 'cat_subscriptions', 'expense'],
+  ['youtube', 'cat_subscriptions', 'expense'],
+  ['chatgpt', 'cat_subscriptions', 'expense'],
+  ['gemini', 'cat_subscriptions', 'expense'],
+  ['claude', 'cat_subscriptions', 'expense'],
+  ['google one', 'cat_subscriptions', 'expense'],
+  ['adobe', 'cat_subscriptions', 'expense'],
+  ['domain', 'cat_subscriptions', 'expense'],
+  ['hosting', 'cat_subscriptions', 'expense'],
+  ['gia han', 'cat_subscriptions', 'expense'],
+
+  // Travel (Du lịch)
+  ['du lich', 'cat_travel', 'expense'],
+  ['khach san', 'cat_travel', 'expense'],
+  ['hotel', 'cat_travel', 'expense'],
+  ['homestay', 'cat_travel', 'expense'],
+  ['ve may bay', 'cat_travel', 'expense'],
+  ['agoda', 'cat_travel', 'expense'],
+  ['booking', 'cat_travel', 'expense'],
+  ['traveloka', 'cat_travel', 'expense'],
+  ['resort', 'cat_travel', 'expense'],
+
+  // Work (Công việc)
+  ['tiep khach', 'cat_work', 'expense'],
+  ['van phong pham', 'cat_work', 'expense'],
+  ['in an', 'cat_work', 'expense'],
+  ['cong tac', 'cat_work', 'expense'],
+  ['phan mem', 'cat_work', 'expense'],
 
   // Health
   ['thuoc', 'cat_health', 'expense'],
@@ -255,10 +318,18 @@ const SEED_KEYWORDS = [
   ['tra lai', 'cat_interest', 'income'],
   ['tien lai', 'cat_interest', 'income'],
   ['interest', 'cat_interest', 'income'],
+  ['freelance', 'cat_side_income', 'income'],
+  ['lam them', 'cat_side_income', 'income'],
+  ['ban do', 'cat_side_income', 'income'],
+  ['hoa hong', 'cat_side_income', 'income'],
+  ['tra no', 'cat_debt_repay', 'income'],
+  ['hoan ung', 'cat_debt_repay', 'income'],
+  ['chia bill', 'cat_debt_repay', 'income'],
+  ['tra tien', 'cat_debt_repay', 'income'],
+  ['thu no', 'cat_debt_repay', 'income'],
   ['boc ho', 'cat_other_inc', 'income'],
   ['hot hui', 'cat_other_inc', 'income'],
   ['lay phuong', 'cat_other_inc', 'income'],
-  ['thu no', 'cat_other_inc', 'income'],
 
   // Savings & Accumulation (Tích lũy & Tiết kiệm)
   ['phuong', 'cat_savings', 'expense'],

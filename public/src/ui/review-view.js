@@ -547,7 +547,7 @@ export function renderReviewPickerSheet(state) {
   }
 
   return `
-    <div class="sheet-body">
+    <div class="sheet-body sheet-body--cat-picker">
       <div class="sheet-drag-handle" aria-hidden="true"></div>
       <div class="card-header" style="margin-bottom:0;">
         <div class="card-header-main">

@@ -1504,6 +1504,13 @@ dialog.sheet-dialog.is-closing::backdrop {
   flex-shrink: 0;
 }
 
+.sheet-body--cat-picker {
+  max-height: min(70dvh, calc(var(--vv-height, 100dvh) - 12px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 .calc-display {
   background: var(--surface-elevated);
   border: var(--border-card);
@@ -1703,6 +1710,10 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
   .sheet-body {
     max-height: 90dvh;
     padding: 16px 24px 24px;
+  }
+
+  .sheet-body--cat-picker {
+    max-height: 70dvh;
   }
 
   .sheet-body--quick-add {
