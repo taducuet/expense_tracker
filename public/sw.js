@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'iet-pwa-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v27`;
+const CACHE_NAME = `${CACHE_PREFIX}v28`;
 const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
 const APP_ASSETS = new Set([
   '/styles/tokens.css',

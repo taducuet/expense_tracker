@@ -398,6 +398,14 @@ body.is-scrolled .top-bar {
   padding: 0 4px var(--safe-bottom);
 }
 
+html.is-keyboard-open .bottom-nav {
+  display: none !important;
+}
+
+html.is-keyboard-open:not(:has(dialog[open])) .content-container {
+  padding-bottom: calc(16px + var(--safe-bottom));
+}
+
 .bottom-nav-inner {
   width: 100%;
   max-width: var(--container-mobile-max);
@@ -1714,28 +1722,34 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
   }
 }
 
-/* Non-Intrusive Toast / Snackbar */
+/* Non-Intrusive Top Toast Pill */
 .toast-banner {
   position: fixed;
-  left: 50%;
-  bottom: calc(var(--nav-bar-height) + 14px + var(--safe-bottom));
-  transform: translateX(-50%);
+  top: calc(12px + var(--safe-top));
+  left: 12px;
+  right: 12px;
+  margin: 0 auto;
   z-index: var(--z-toast);
-  background: var(--md-sys-color-inverse-surface);
-  color: var(--md-sys-color-inverse-on-surface);
-  border: var(--border-card);
-  padding: 6px 14px;
-  min-height: 48px;
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
+  background: rgba(28, 28, 30, 0.95);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  padding: 6px 8px 6px 14px;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
-  box-shadow: var(--shadow-floating);
-  display: inline-flex;
+  line-height: 1.35;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.55), 0 4px 10px -2px rgba(0, 0, 0, 0.35);
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: max-content;
-  max-width: min(92vw, 420px);
+  gap: 8px;
+  width: auto;
+  max-width: min(calc(100vw - 24px), 400px);
+  cursor: pointer;
+  touch-action: pan-y;
   will-change: transform, opacity;
   animation: toastEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -1748,22 +1762,22 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
 @keyframes toastEnter {
   from {
     opacity: 0;
-    transform: translate(-50%, 14px) scale(0.96);
+    transform: translateY(-14px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes toastExit {
   from {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translate(-50%, 10px) scale(0.96);
+    transform: translateY(-10px) scale(0.97);
   }
 }
 
@@ -1782,14 +1796,30 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
   }
 }
 
+.toast-message {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .toast-undo-btn {
-  min-height: var(--touch-target-min);
+  min-height: 32px;
   padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--md-sys-color-inverse-primary);
-  font-size: 0.875rem;
-  font-weight: 700;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  font-size: 0.75rem;
+  font-weight: 600;
   white-space: nowrap;
   transition: transform 120ms var(--ease-standard), opacity var(--duration-fast) ease;
 }
@@ -1798,9 +1828,28 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
   transform: scale(0.96);
 }
 
+.toast-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 120ms var(--ease-standard), opacity var(--duration-fast) ease;
+}
+
+.toast-close-btn:active {
+  transform: scale(0.92);
+}
+
 @media (min-width: 1024px) {
   .toast-banner {
-    bottom: 24px;
+    top: 16px;
   }
 }
 
@@ -1834,6 +1883,7 @@ html[data-theme="dark"] .sheet-body .wallet-pill.active {
   .dash-wallet-row:active,
   .currency-suggest-pill:active,
   .toast-undo-btn:active,
+  .toast-close-btn:active,
   .review-card.is-dismissing {
     transform: none !important;
   }

@@ -304,12 +304,76 @@ function patchChartTooltipInDom(wrap, hitEl) {
   }
 }
 
+const NON_KEYBOARD_INPUT_TYPES = new Set([
+  'checkbox',
+  'radio',
+  'button',
+  'submit',
+  'reset',
+  'file',
+  'range',
+  'color',
+  'hidden',
+  'image',
+]);
+
+let baseViewportHeight = window.visualViewport?.height || window.innerHeight;
+let baseViewportWidth = window.innerWidth;
+let prevInputViewportShrunk = false;
+let keyboardDismissedWhileFocused = false;
+let keyboardBlurTimer = null;
+
+function isEditableTextElement(el) {
+  if (!el || typeof el.tagName !== 'string') return false;
+  if (el.disabled || el.readOnly) return false;
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  if (el.isContentEditable) return true;
+  if (tag === 'INPUT') {
+    const type = String(el.type || 'text').toLowerCase();
+    return !NON_KEYBOARD_INPUT_TYPES.has(type);
+  }
+  return false;
+}
+
+function updateKeyboardOpenState() {
+  const vv = window.visualViewport;
+  const vvHeight = vv ? vv.height : window.innerHeight;
+  const keyboardInset = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+
+  if (Math.abs(window.innerWidth - baseViewportWidth) > 40) {
+    baseViewportWidth = window.innerWidth;
+    baseViewportHeight = vvHeight;
+  }
+
+  const activeIsInput = isEditableTextElement(document.activeElement);
+  if (!activeIsInput && keyboardInset < 100) {
+    baseViewportHeight = vvHeight;
+    prevInputViewportShrunk = false;
+    keyboardDismissedWhileFocused = false;
+  } else if (vvHeight > baseViewportHeight) {
+    baseViewportHeight = vvHeight;
+  }
+
+  const inputViewportShrunk = activeIsInput && baseViewportHeight - vvHeight > 120;
+  if (prevInputViewportShrunk && !inputViewportShrunk && keyboardInset < 100) {
+    keyboardDismissedWhileFocused = true;
+  }
+  prevInputViewportShrunk = inputViewportShrunk;
+
+  const isKeyboardOpen =
+    keyboardInset > 120 || inputViewportShrunk || (activeIsInput && !keyboardDismissedWhileFocused);
+  document.documentElement.classList.toggle('is-keyboard-open', isKeyboardOpen);
+}
+
 function syncVisualViewport() {
   const vv = window.visualViewport;
-  if (!vv) return;
-  const keyboardInset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-  document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
-  document.documentElement.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
+  if (vv) {
+    const keyboardInset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
+    document.documentElement.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
+  }
+  updateKeyboardOpenState();
 }
 
 function syncQuickAddWallets() {
@@ -444,6 +508,64 @@ function ensureMount() {
 
   toastRoot = document.createElement('div');
   toastRoot.id = 'toast-root';
+  {
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeDx = 0;
+    let swipeDy = 0;
+    let swiping = false;
+
+    toastRoot.addEventListener(
+      'touchstart',
+      (e) => {
+        const banner = toastRoot.querySelector('.toast-banner');
+        const touch = e.touches?.[0];
+        if (!banner || !touch) return;
+        swiping = true;
+        swipeStartX = touch.clientX;
+        swipeStartY = touch.clientY;
+        swipeDx = 0;
+        swipeDy = 0;
+        banner.style.transition = 'none';
+      },
+      { passive: true }
+    );
+
+    toastRoot.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!swiping) return;
+        const banner = toastRoot.querySelector('.toast-banner');
+        const touch = e.touches?.[0];
+        if (!banner || !touch) return;
+        swipeDx = touch.clientX - swipeStartX;
+        swipeDy = touch.clientY - swipeStartY;
+        const clampedY = Math.min(12, swipeDy);
+        const progress = Math.min(1, Math.max(Math.abs(swipeDx) / 96, Math.max(0, -clampedY) / 48));
+        banner.style.transform = `translate3d(${Math.round(swipeDx)}px, ${Math.round(clampedY)}px, 0)`;
+        banner.style.opacity = String(Math.max(0.25, 1 - progress * 0.75));
+      },
+      { passive: true }
+    );
+
+    const endSwipe = () => {
+      if (!swiping) return;
+      swiping = false;
+      const banner = toastRoot.querySelector('.toast-banner');
+      if (swipeDy < -24 || Math.abs(swipeDx) > 56) {
+        dismissToast({ immediate: true });
+        return;
+      }
+      if (banner) {
+        banner.style.transition = 'transform 160ms ease, opacity 160ms ease';
+        banner.style.transform = '';
+        banner.style.opacity = '';
+      }
+    };
+
+    toastRoot.addEventListener('touchend', endSwipe, { passive: true });
+    toastRoot.addEventListener('touchcancel', endSwipe, { passive: true });
+  }
 
   app.append(
     shellRoot,
@@ -715,6 +837,23 @@ function closeDialogWithMotion(dialogEl, onClosed) {
 let toastLeaveTimer = null;
 let lastRenderedRoute = null;
 
+function dismissToast({ immediate = false } = {}) {
+  if (state.toastTimer) {
+    clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+  }
+  state.toast = null;
+  if (immediate) {
+    if (toastLeaveTimer) {
+      clearTimeout(toastLeaveTimer);
+      toastLeaveTimer = null;
+    }
+    if (toastRoot) toastRoot.innerHTML = '';
+    return;
+  }
+  renderToast();
+}
+
 function renderToast() {
   ensureMount();
   if (toastLeaveTimer) {
@@ -734,20 +873,25 @@ function renderToast() {
     toastRoot.innerHTML = '';
     return;
   }
+  const lang = state.snapshot?.settings?.language || 'vi';
   const { message, actionLabel, actionName } = state.toast;
   toastRoot.innerHTML = `
-    <div class="toast-banner" role="status" aria-live="polite">
-      <span>${escapeHtml(message)}</span>
-      ${
-        actionLabel && actionName
-          ? `<button type="button" class="toast-undo-btn" data-action="${escapeHtml(actionName)}">${escapeHtml(actionLabel)}</button>`
-          : ''
-      }
+    <div class="toast-banner" role="status" aria-live="polite" data-action="dismiss-toast">
+      <span class="toast-message">${escapeHtml(message)}</span>
+      <div class="toast-actions">
+        ${
+          actionLabel && actionName
+            ? `<button type="button" class="toast-undo-btn" data-action="${escapeHtml(actionName)}">${escapeHtml(actionLabel)}</button>`
+            : ''
+        }
+        <button type="button" class="toast-close-btn" data-action="dismiss-toast" aria-label="${lang === 'en' ? 'Dismiss' : 'Đóng'}">&times;</button>
+      </div>
     </div>
   `;
 }
 
 function showToast(message, options = {}) {
+  const durationMs = Math.min(Math.max(Number(options.durationMs) || 2800, 1500), 3000);
   state.toast = {
     message,
     actionLabel: options.actionLabel || null,
@@ -756,9 +900,8 @@ function showToast(message, options = {}) {
   if (state.toastTimer) clearTimeout(state.toastTimer);
   renderToast();
   state.toastTimer = setTimeout(() => {
-    state.toast = null;
-    renderToast();
-  }, options.durationMs || 3200);
+    dismissToast();
+  }, durationMs);
 }
 
 function applyThemeAndLang(settings) {
@@ -776,6 +919,9 @@ function applyThemeAndLang(settings) {
 }
 
 function navigate(route, push = true) {
+  if (route === 'review' && state.toast) {
+    dismissToast({ immediate: true });
+  }
   state.route = route;
   state.monthMenuOpen = false;
   state.walletMenuId = null;
@@ -954,6 +1100,7 @@ function renderShell() {
   `;
 
   restoreFocusState(shellRoot, focusSaved);
+  updateKeyboardOpenState();
 }
 
 function renderTxDetailModal() {
@@ -2422,11 +2569,14 @@ async function notifyBalanceFluctuations(records) {
       ? t(lang, 'newFluctuationSingleToast', { wallet: walletName, amount: signedAmt })
       : t(lang, 'newFluctuationsToast', { count: fresh.length });
 
-  showToast(toastMsg, {
-    actionLabel: t(lang, 'reviewNowAction'),
-    actionName: 'open-review',
-    durationMs: 6500,
-  });
+  const viewingPendingReview = state.route === 'review' && state.reviewTab === 'pending';
+  if (!viewingPendingReview) {
+    showToast(toastMsg, {
+      actionLabel: t(lang, 'reviewNowAction'),
+      actionName: 'open-review',
+      durationMs: 2800,
+    });
+  }
 
   if (!isAndroidApp() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     const title =
@@ -2573,11 +2723,13 @@ async function simulateBidvAndMomo() {
     }
 
     const lang = state.snapshot?.settings?.language || 'vi';
-    showToast(t(lang, 'simulateSuccess'), {
-      actionLabel: t(lang, 'reviewNowAction'),
-      actionName: 'open-review',
-      durationMs: 5000,
-    });
+    if (!(state.route === 'review' && state.reviewTab === 'pending')) {
+      showToast(t(lang, 'simulateSuccess'), {
+        actionLabel: t(lang, 'reviewNowAction'),
+        actionName: 'open-review',
+        durationMs: 2800,
+      });
+    }
   }
 }
 
@@ -3011,10 +3163,10 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'qa-cat-pick') {
     state.quickAdd.overrideCategoryId = actionEl.getAttribute('data-cat-id') || null;
     renderQuickAddModal();
+  } else if (action === 'dismiss-toast') {
+    dismissToast();
   } else if (action === 'open-review') {
-    state.toast = null;
-    if (state.toastTimer) clearTimeout(state.toastTimer);
-    renderToast();
+    dismissToast({ immediate: true });
     state.reviewTab = 'pending';
     navigate('review');
   } else if (action === 'delete-tx') {
@@ -3035,7 +3187,7 @@ document.addEventListener('click', async (e) => {
     showToast(t(lang, 'deletedUndoToast'), {
       actionLabel: t(lang, 'undoAction'),
       actionName: 'undo-delete',
-      durationMs: 5000,
+      durationMs: 3000,
     });
   } else if (action === 'undo-delete') {
     if (state.pendingDelete) {
@@ -3047,6 +3199,7 @@ document.addEventListener('click', async (e) => {
       showToast(t(lang, 'restoredToast'));
     }
   } else if (action === 'set-review-tab') {
+    if (state.toast) dismissToast({ immediate: true });
     state.reviewTab = actionEl.getAttribute('data-tab');
     syncUrl(false);
     renderShell();
@@ -4262,6 +4415,7 @@ document.addEventListener('submit', async (e) => {
     state.subPicker = null;
     if (walletSheetDialog?.open) walletSheetDialog.close();
     if (timePickerDialog?.open) timePickerDialog.close();
+    await refreshSnapshot();
     renderTxDetailModal();
     showToast(t(lang, 'txUpdatedToast'));
   }
@@ -4333,6 +4487,9 @@ window.addEventListener(
 
 window.addEventListener('popstate', () => {
   state.route = getRouteFromLocation();
+  if (state.route === 'review' && state.toast) {
+    dismissToast({ immediate: true });
+  }
   state.currentMonthKey = getMonthFromLocation();
   state.reviewTab = getReviewTabFromLocation();
   state.monthMenuOpen = false;
@@ -4342,6 +4499,7 @@ window.addEventListener('popstate', () => {
   renderAll();
 });
 
+window.addEventListener('resize', syncVisualViewport);
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncVisualViewport);
   window.visualViewport.addEventListener('scroll', syncVisualViewport);
@@ -4349,6 +4507,17 @@ if (window.visualViewport) {
 
 document.addEventListener('focusin', (e) => {
   const target = e.target;
+  if (isEditableTextElement(target)) {
+    if (keyboardBlurTimer) {
+      clearTimeout(keyboardBlurTimer);
+      keyboardBlurTimer = null;
+    }
+    keyboardDismissedWhileFocused = false;
+    if (state.toast) {
+      dismissToast({ immediate: true });
+    }
+    syncVisualViewport();
+  }
   if (!target || !['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
   if (!target.closest('dialog.sheet-dialog')) return;
   syncVisualViewport();
@@ -4358,6 +4527,25 @@ document.addEventListener('focusin', (e) => {
     }
   });
 });
+
+document.addEventListener('focusout', () => {
+  if (keyboardBlurTimer) clearTimeout(keyboardBlurTimer);
+  keyboardBlurTimer = setTimeout(() => {
+    keyboardBlurTimer = null;
+    updateKeyboardOpenState();
+  }, 60);
+});
+
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (keyboardDismissedWhileFocused && isEditableTextElement(e.target)) {
+      keyboardDismissedWhileFocused = false;
+      updateKeyboardOpenState();
+    }
+  },
+  { passive: true }
+);
 
 async function ingestSharedText(shareTitle, shareText) {
   const combined = [shareTitle, shareText].filter(Boolean).join('\n').trim();
