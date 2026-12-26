@@ -566,7 +566,8 @@ export function renderWalletActionSheet(state) {
   return '';
 }
 
-export function renderWalletsPlanView(state) {
+export function renderWalletsPlanView(state, options = {}) {
+  const { hideSegmented = false } = options;
   const {
     snapshot,
     currentMonthKey,
@@ -782,6 +783,10 @@ export function renderWalletsPlanView(state) {
         </div>
       </section>
     `;
+  }
+
+  if (hideSegmented) {
+    return tabBody;
   }
 
   return `

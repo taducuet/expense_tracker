@@ -66,6 +66,8 @@ const STORE_NAMES = [
   'recurring_rules',
   'settings',
   'sync_outbox',
+  'groups',
+  'group_entries',
 ];
 
 export function generateId(prefix = 'id') {
@@ -90,7 +92,7 @@ export function computeDedupeHash(str) {
 
 function openIdb(dbName) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(dbName, 1);
+    const req = indexedDB.open(dbName, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       for (const name of STORE_NAMES) {
@@ -590,7 +592,7 @@ export class LocalLedgerStore {
 
   async getSnapshot() {
     await this.init();
-    const [wallets, categories, rules, notificationRecords, transactions, budgets, recurringRules, settingsArr, outbox] =
+    const [wallets, categories, rules, notificationRecords, transactions, budgets, recurringRules, settingsArr, outbox, groups, groupEntries] =
       await Promise.all([
         this.getAll('wallets'),
         this.getAll('categories'),
@@ -601,6 +603,8 @@ export class LocalLedgerStore {
         this.getAll('recurring_rules'),
         this.getAll('settings'),
         this.getAll('sync_outbox'),
+        this.getAll('groups'),
+        this.getAll('group_entries'),
       ]);
 
     return {
@@ -611,6 +615,15 @@ export class LocalLedgerStore {
       transactions: transactions.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
       budgets,
       recurringRules,
+      groups: groups.sort((a, b) =>
+        String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+      ),
+      groupEntries: groupEntries.sort((a, b) => {
+        const oa = String(a.occurredAt || '');
+        const ob = String(b.occurredAt || '');
+        if (ob !== oa) return ob.localeCompare(oa);
+        return String(b.createdAt || b.id || '').localeCompare(String(a.createdAt || a.id || ''));
+      }),
       settings: settingsArr.find((s) => s.id === 'user_settings') || DEFAULT_SETTINGS,
       pendingSyncCount: outbox.length,
     };
@@ -1720,6 +1733,317 @@ export class LocalLedgerStore {
 
     this.notify({ type: 'data_reset' });
     return { ok: true };
+  }
+
+  /* --------------------------------------------------------------------------
+   * Group Fund ("Quỹ nhóm") CRUD — Strictly Isolated from Personal Ledger
+   * -------------------------------------------------------------------------- */
+
+  async createGroup({ name, defaultContribution = 0, memberNames = [] } = {}) {
+    await this.init();
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('Group name is required');
+    const cleanMembers = (Array.isArray(memberNames) ? memberNames : [])
+      .map((m) => (typeof m === 'string' ? m.trim() : String(m?.name || '').trim()))
+      .filter(Boolean)
+      .map((mName, idx) => ({
+        id: generateId('mem'),
+        name: mName,
+        isArchived: false,
+        sortOrder: idx + 1,
+      }));
+    if (cleanMembers.length === 0) throw new Error('At least 1 member is required');
+
+    const nowIso = new Date().toISOString();
+    const group = {
+      id: generateId('grp'),
+      name: cleanName,
+      defaultContribution: Math.max(0, Math.round(Number(defaultContribution) || 0)),
+      members: cleanMembers,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await this._putDirect('groups', group, false);
+    this.notify({ type: 'groups', groupId: group.id });
+    return group;
+  }
+
+  async updateGroup(groupId, { name, defaultContribution, members } = {}) {
+    await this.init();
+    const existing = await this.getById('groups', groupId);
+    if (!existing) return null;
+
+    const cleanName = name !== undefined ? String(name || '').trim() : existing.name;
+    if (!cleanName) throw new Error('Group name is required');
+    const nextDefaultContrib =
+      defaultContribution !== undefined
+        ? Math.max(0, Math.round(Number(defaultContribution) || 0))
+        : existing.defaultContribution || 0;
+
+    let nextMembers = existing.members || [];
+    if (Array.isArray(members)) {
+      const allEntries = (await this.getAll('group_entries')).filter((e) => e.groupId === groupId);
+      const referencedMemberIds = new Set();
+      for (const entry of allEntries) {
+        if (entry.kind === 'contribution' && entry.memberId) {
+          referencedMemberIds.add(entry.memberId);
+        } else if (entry.kind === 'expense' && Array.isArray(entry.allocations)) {
+          for (const alloc of entry.allocations) {
+            if (alloc?.memberId) referencedMemberIds.add(alloc.memberId);
+          }
+        }
+      }
+
+      const incomingIds = new Set();
+      const keptMembers = [];
+      let order = 1;
+      for (const raw of members) {
+        const mName = String(raw?.name || '').trim();
+        if (!mName) continue;
+        const mId = raw?.id && !String(raw.id).startsWith('tmp_') ? raw.id : generateId('mem');
+        incomingIds.add(mId);
+        keptMembers.push({
+          id: mId,
+          name: mName,
+          isArchived: false,
+          sortOrder: order++,
+        });
+      }
+      if (keptMembers.length === 0) throw new Error('At least 1 active member is required');
+
+      for (const oldMember of existing.members || []) {
+        if (!incomingIds.has(oldMember.id) && referencedMemberIds.has(oldMember.id)) {
+          keptMembers.push({
+            ...oldMember,
+            isArchived: true,
+            sortOrder: order++,
+          });
+        }
+      }
+      nextMembers = keptMembers;
+    }
+
+    const updated = {
+      ...existing,
+      name: cleanName,
+      defaultContribution: nextDefaultContrib,
+      members: nextMembers,
+      updatedAt: new Date().toISOString(),
+    };
+    await this._putDirect('groups', updated, false);
+    this.notify({ type: 'groups', groupId });
+    return updated;
+  }
+
+  async deleteGroup(groupId) {
+    await this.init();
+    const existing = await this.getById('groups', groupId);
+    if (!existing) return false;
+    const entriesToDelete = (await this.getAll('group_entries')).filter((e) => e.groupId === groupId);
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('groups').delete(groupId);
+      const entryStore = tx.objectStore('group_entries');
+      for (const entry of entriesToDelete) {
+        entryStore.delete(entry.id);
+      }
+    });
+
+    this.notify({ type: 'groups', groupId, deleted: true });
+    return true;
+  }
+
+  async addGroupContributions(groupId, items = []) {
+    await this.init();
+    const group = await this.getById('groups', groupId);
+    if (!group) throw new Error('Group not found');
+    const cleanItems = (Array.isArray(items) ? items : [])
+      .map((item) => ({
+        memberId: item?.memberId || '',
+        amount: Math.round(Number(item?.amount) || 0),
+        title: String(item?.title || '').trim(),
+        occurredAt: item?.occurredAt || new Date().toISOString(),
+      }))
+      .filter((item) => item.memberId && item.amount > 0);
+    if (cleanItems.length === 0) throw new Error('At least 1 valid contribution is required');
+
+    const nowIso = new Date().toISOString();
+    const batchId = cleanItems.length > 1 ? generateId('gbatch') : null;
+    const created = cleanItems.map((item) => ({
+      id: generateId('gent'),
+      groupId,
+      kind: 'contribution',
+      batchId,
+      memberId: item.memberId,
+      amount: item.amount,
+      title: item.title || 'Đóng quỹ nhóm',
+      occurredAt: item.occurredAt,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }));
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      const eStore = tx.objectStore('group_entries');
+      for (const rec of created) eStore.put(rec);
+      tx.objectStore('groups').put({ ...group, updatedAt: nowIso });
+    });
+
+    this.notify({ type: 'group_entries', groupId });
+    return created;
+  }
+
+  async updateGroupContribution(entryId, { memberId, amount, title, occurredAt } = {}) {
+    await this.init();
+    const existing = await this.getById('group_entries', entryId);
+    if (!existing || existing.kind !== 'contribution') return null;
+    const nextAmount = amount !== undefined ? Math.round(Number(amount) || 0) : existing.amount;
+    if (nextAmount <= 0) throw new Error('Amount must be greater than 0');
+
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      memberId: memberId || existing.memberId,
+      amount: nextAmount,
+      title: title !== undefined ? String(title || '').trim() || 'Đóng quỹ nhóm' : existing.title,
+      occurredAt: occurredAt || existing.occurredAt,
+      updatedAt: nowIso,
+    };
+
+    const group = await this.getById('groups', existing.groupId);
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('group_entries').put(updated);
+      if (group) tx.objectStore('groups').put({ ...group, updatedAt: nowIso });
+    });
+
+    this.notify({ type: 'group_entries', groupId: existing.groupId });
+    return updated;
+  }
+
+  async addGroupExpense(groupId, { title, amount, splitMode = 'equal', allocations = [], occurredAt } = {}) {
+    await this.init();
+    const group = await this.getById('groups', groupId);
+    if (!group) throw new Error('Group not found');
+    const cleanTotal = Math.round(Number(amount) || 0);
+    if (cleanTotal <= 0) throw new Error('Expense amount must be greater than 0');
+
+    const cleanAllocs = (Array.isArray(allocations) ? allocations : [])
+      .map((a) => ({
+        memberId: a?.memberId || '',
+        amount: Math.max(0, Math.round(Number(a?.amount) || 0)),
+        personalNote: String(a?.personalNote || '').trim(),
+      }))
+      .filter((a) => a.memberId);
+    if (cleanAllocs.length === 0) throw new Error('Select at least 1 participant');
+    const allocSum = cleanAllocs.reduce((acc, a) => acc + a.amount, 0);
+    if (allocSum !== cleanTotal) {
+      throw new Error(`Allocation sum (${allocSum}) must equal expense amount (${cleanTotal})`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const entry = {
+      id: generateId('gent'),
+      groupId,
+      kind: 'expense',
+      title: String(title || '').trim() || 'Chi tiêu nhóm',
+      amount: cleanTotal,
+      splitMode: splitMode === 'custom' ? 'custom' : 'equal',
+      allocations: cleanAllocs,
+      occurredAt: occurredAt || nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('group_entries').put(entry);
+      tx.objectStore('groups').put({ ...group, updatedAt: nowIso });
+    });
+
+    this.notify({ type: 'group_entries', groupId });
+    return entry;
+  }
+
+  async updateGroupExpense(entryId, { title, amount, splitMode, allocations, occurredAt } = {}) {
+    await this.init();
+    const existing = await this.getById('group_entries', entryId);
+    if (!existing || existing.kind !== 'expense') return null;
+
+    const cleanTotal = amount !== undefined ? Math.round(Number(amount) || 0) : existing.amount;
+    if (cleanTotal <= 0) throw new Error('Expense amount must be greater than 0');
+
+    const rawAllocs = Array.isArray(allocations) ? allocations : existing.allocations;
+    const cleanAllocs = (rawAllocs || [])
+      .map((a) => ({
+        memberId: a?.memberId || '',
+        amount: Math.max(0, Math.round(Number(a?.amount) || 0)),
+        personalNote: String(a?.personalNote || '').trim(),
+      }))
+      .filter((a) => a.memberId);
+    if (cleanAllocs.length === 0) throw new Error('Select at least 1 participant');
+    const allocSum = cleanAllocs.reduce((acc, a) => acc + a.amount, 0);
+    if (allocSum !== cleanTotal) {
+      throw new Error(`Allocation sum (${allocSum}) must equal expense amount (${cleanTotal})`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      title: title !== undefined ? String(title || '').trim() || 'Chi tiêu nhóm' : existing.title,
+      amount: cleanTotal,
+      splitMode: (splitMode || existing.splitMode) === 'custom' ? 'custom' : 'equal',
+      allocations: cleanAllocs,
+      occurredAt: occurredAt || existing.occurredAt,
+      updatedAt: nowIso,
+    };
+
+    const group = await this.getById('groups', existing.groupId);
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('group_entries').put(updated);
+      if (group) tx.objectStore('groups').put({ ...group, updatedAt: nowIso });
+    });
+
+    this.notify({ type: 'group_entries', groupId: existing.groupId });
+    return updated;
+  }
+
+  async deleteGroupEntry(entryId) {
+    await this.init();
+    const existing = await this.getById('group_entries', entryId);
+    if (!existing) return false;
+    const group = await this.getById('groups', existing.groupId);
+    const nowIso = new Date().toISOString();
+
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction(['groups', 'group_entries'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('group_entries').delete(entryId);
+      if (group) tx.objectStore('groups').put({ ...group, updatedAt: nowIso });
+    });
+
+    this.notify({ type: 'group_entries', groupId: existing.groupId });
+    return true;
   }
 }
 

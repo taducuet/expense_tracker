@@ -54,6 +54,9 @@ import { renderSubPickerSheet, renderTxDetailSheet } from './ui/tx-detail-sheet.
 import { renderWalletActionSheet, renderWalletsPlanView } from './ui/wallets-plan-view.js';
 import { renderWalletDetailSheet } from './ui/wallet-detail-sheet.js';
 import { renderSavingsLedgerSheet } from './ui/savings-ledger-sheet.js';
+import { renderGroupsView } from './ui/groups-view.js';
+import { renderGroupActionSheet, renderGroupDetailSheet } from './ui/group-detail-sheet.js';
+import { computeGroupLedger, formatGroupSettlementText, validateExpenseAllocations } from './lib/ledger/group-fund.js';
 import {
   detectNoteTransferIntent,
   learnCategorization,
@@ -65,7 +68,8 @@ const ROUTE_PATHS = {
   overview: '/',
   review: '/review',
   analytics: '/analytics',
-  wallets: '/wallets',
+  wallets: '/budgets',
+  groups: '/groups',
   settings: '/settings',
 };
 
@@ -92,10 +96,18 @@ function getRecentMonths(count = 6) {
 function getRouteFromLocation() {
   const p = window.location.pathname;
   if (p === '/review') return 'review';
-  if (p === '/analytics') return 'analytics';
-  if (p === '/wallets' || p === '/budgets') return 'wallets';
+  if (p === '/analytics' || p === '/wallets' || p === '/budgets') return 'analytics';
+  if (p === '/groups') return 'groups';
   if (p === '/settings') return 'settings';
   return 'overview';
+}
+
+function getInitialPlanTabFromLocation() {
+  const p = window.location.pathname;
+  if (p === '/wallets' || p === '/budgets') return 'budgets';
+  const tab = new URLSearchParams(window.location.search).get('tab');
+  if (tab === 'budgets' || tab === 'recurring' || tab === 'categories' || tab === 'reports') return tab;
+  return 'reports';
 }
 
 function getMonthFromLocation() {
@@ -138,7 +150,7 @@ const state = {
     busy: false,
     aiLoading: false,
   },
-  planTab: 'budgets',
+  planTab: getInitialPlanTabFromLocation(),
   categoryFilterType: 'expense',
   showAddWallet: false,
   editingOpeningWalletId: null,
@@ -180,6 +192,11 @@ const state = {
     typeFilter: 'all',
     categoryId: null,
   },
+  groupDetail: {
+    groupId: null,
+    tab: 'history',
+  },
+  groupAction: null,
   showSavingsLedger: false,
   toast: null,
   toastTimer: null,
@@ -395,6 +412,8 @@ function syncQuickAddWallets() {
 let shellRoot = null;
 let savingsLedgerDialog = null;
 let walletDetailDialog = null;
+let groupDetailDialog = null;
+let groupActionDialog = null;
 let quickAddDialog = null;
 let pasteDialog = null;
 let txDetailDialog = null;
@@ -407,17 +426,22 @@ let toastRoot = null;
 let lastDialogOpener = null;
 let savingsLedgerOpener = null;
 let walletDetailOpener = null;
+let groupDetailOpener = null;
+let groupActionOpener = null;
 let lastSyncedReminderScheduleKey = null;
 
 function buildHref(route, overrides = {}) {
   const path = ROUTE_PATHS[route] || '/';
   const params = new URLSearchParams();
   const month = overrides.month ?? state.currentMonthKey;
-  const tab = overrides.tab ?? state.reviewTab;
+  const tab = overrides.tab ?? (route === 'analytics' ? state.planTab : state.reviewTab);
   if ((route === 'overview' || route === 'analytics' || route === 'wallets') && month !== currentIsoMonth()) {
     params.set('month', month);
   }
   if (route === 'review' && tab && tab !== 'pending') {
+    params.set('tab', tab);
+  }
+  if (route === 'analytics' && tab && tab !== 'reports') {
     params.set('tab', tab);
   }
   const qs = params.toString();
@@ -465,6 +489,16 @@ function ensureMount() {
   walletDetailDialog.id = 'wallet-detail-dialog';
   walletDetailDialog.className = 'sheet-dialog sheet-dialog--wallet-detail';
   walletDetailDialog.setAttribute('aria-labelledby', 'wallet-detail-title');
+
+  groupDetailDialog = document.createElement('dialog');
+  groupDetailDialog.id = 'group-detail-dialog';
+  groupDetailDialog.className = 'sheet-dialog sheet-dialog--wallet-detail';
+  groupDetailDialog.setAttribute('aria-labelledby', 'group-detail-title');
+
+  groupActionDialog = document.createElement('dialog');
+  groupActionDialog.id = 'group-action-dialog';
+  groupActionDialog.className = 'sheet-dialog';
+  groupActionDialog.setAttribute('aria-labelledby', 'group-action-title');
 
   quickAddDialog = document.createElement('dialog');
   quickAddDialog.id = 'quick-add-dialog';
@@ -571,6 +605,8 @@ function ensureMount() {
     shellRoot,
     savingsLedgerDialog,
     walletDetailDialog,
+    groupDetailDialog,
+    groupActionDialog,
     quickAddDialog,
     pasteDialog,
     txDetailDialog,
@@ -710,6 +746,36 @@ function ensureMount() {
   });
   savingsLedgerDialog.addEventListener('click', (e) => {
     if (e.target === savingsLedgerDialog) closeSavingsLedger();
+  });
+
+  groupDetailDialog.addEventListener('close', () => {
+    if (state.groupDetail.groupId) {
+      const opener = groupDetailOpener;
+      groupDetailOpener = null;
+      state.groupDetail = { groupId: null, tab: 'history' };
+      groupDetailDialog.innerHTML = '';
+      if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+        opener.focus({ preventScroll: true });
+      }
+    }
+  });
+  groupDetailDialog.addEventListener('click', (e) => {
+    if (e.target === groupDetailDialog) closeGroupDetail();
+  });
+
+  groupActionDialog.addEventListener('close', () => {
+    if (state.groupAction) {
+      const opener = groupActionOpener;
+      groupActionOpener = null;
+      state.groupAction = null;
+      groupActionDialog.innerHTML = '';
+      if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+        opener.focus({ preventScroll: true });
+      }
+    }
+  });
+  groupActionDialog.addEventListener('click', (e) => {
+    if (e.target === groupActionDialog) closeGroupAction();
   });
 }
 
@@ -919,13 +985,22 @@ function applyThemeAndLang(settings) {
 }
 
 function navigate(route, push = true) {
-  if (route === 'review' && state.toast) {
+  let targetRoute = route;
+  if (route === 'wallets' || route === 'budgets') {
+    targetRoute = 'analytics';
+    state.planTab = 'budgets';
+  } else if (route === 'analytics') {
+    state.planTab = 'reports';
+  }
+  if (targetRoute === 'review' && state.toast) {
     dismissToast({ immediate: true });
   }
-  state.route = route;
+  state.route = targetRoute;
   state.monthMenuOpen = false;
   state.walletMenuId = null;
   state.walletDetail = { walletId: null, typeFilter: 'all', categoryId: null };
+  state.groupDetail = { groupId: null, tab: 'history' };
+  state.groupAction = null;
   state.showSavingsLedger = false;
   state.reviewPicker = null;
   state.subPicker = null;
@@ -933,10 +1008,10 @@ function navigate(route, push = true) {
   state.dataSheetMode = null;
   state.dataActionError = '';
   state.timePicker.open = false;
-  if (route !== 'analytics') {
+  if (targetRoute !== 'analytics') {
     resetAnalyticsUiState();
   }
-  if (route !== 'wallets' && route !== 'overview') {
+  if (targetRoute !== 'analytics' && targetRoute !== 'overview') {
     resetWalletSheetFlags();
   } else {
     state.showBudgetSheet = false;
@@ -944,13 +1019,61 @@ function navigate(route, push = true) {
     state.budgetSheetCategoryId = '';
     state.showRecurringSheet = false;
     state.editingRecurringId = null;
-    if (route === 'wallets') {
+    if (targetRoute === 'analytics') {
       state.showAddWallet = false;
       state.editingOpeningWalletId = null;
     }
   }
   syncUrl(push);
   renderAll();
+}
+
+function renderAnalyticsWithPlanTabs(viewState, lang) {
+  const activeTab = ['reports', 'budgets', 'recurring', 'categories'].includes(viewState.planTab)
+    ? viewState.planTab
+    : 'reports';
+  const bodyHtml =
+    activeTab === 'reports'
+      ? renderAnalyticsView(viewState)
+      : renderWalletsPlanView({ ...viewState, planTab: activeTab }, { hideSegmented: true });
+
+  return `
+    <div class="plan-segmented plan-segmented--4" role="tablist" aria-label="${escapeHtml(t(lang, 'navAnalytics'))}">
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'reports' ? 'true' : 'false'}"
+        class="plan-seg-btn ${activeTab === 'reports' ? 'active' : ''}"
+        data-action="set-plan-tab"
+        data-tab="reports"
+      >${escapeHtml(t(lang, 'analyticsTabReports'))}</button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'budgets' ? 'true' : 'false'}"
+        class="plan-seg-btn ${activeTab === 'budgets' ? 'active' : ''}"
+        data-action="set-plan-tab"
+        data-tab="budgets"
+      >${escapeHtml(t(lang, 'planTabBudgets'))}</button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'recurring' ? 'true' : 'false'}"
+        class="plan-seg-btn ${activeTab === 'recurring' ? 'active' : ''}"
+        data-action="set-plan-tab"
+        data-tab="recurring"
+      >${escapeHtml(t(lang, 'planTabRecurring'))}</button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'categories' ? 'true' : 'false'}"
+        class="plan-seg-btn ${activeTab === 'categories' ? 'active' : ''}"
+        data-action="set-plan-tab"
+        data-tab="categories"
+      >${escapeHtml(t(lang, 'planTabCategories'))}</button>
+    </div>
+    ${bodyHtml}
+  `;
 }
 
 function renderShell() {
@@ -960,35 +1083,40 @@ function renderShell() {
   const viewState = effectiveState();
   const lang = viewState.snapshot.settings.language || 'vi';
   const pendingCount = deduplicatePendingRecords(viewState.snapshot.notificationRecords).length;
+  const groupCount = (viewState.snapshot.groups || []).length;
 
   applyThemeAndLang(viewState.snapshot.settings);
 
   let mainHtml = '';
   if (state.route === 'overview') mainHtml = renderOverviewView(viewState);
   else if (state.route === 'review') mainHtml = renderReviewView(viewState);
-  else if (state.route === 'analytics') mainHtml = renderAnalyticsView(viewState);
-  else if (state.route === 'wallets') mainHtml = renderWalletsPlanView(viewState);
+  else if (state.route === 'analytics') mainHtml = renderAnalyticsWithPlanTabs(viewState, lang);
+  else if (state.route === 'groups') mainHtml = renderGroupsView(viewState);
   else if (state.route === 'settings') mainHtml = renderSettingsView(viewState);
 
   const mobileNavItems = [
     { id: 'overview', label: t(lang, 'navOverview'), iconName: 'home' },
     { id: 'review', label: t(lang, 'navReview'), iconName: 'list', badge: pendingCount },
     { id: 'analytics', label: t(lang, 'navAnalytics'), iconName: 'chartBar' },
-    { id: 'wallets', label: t(lang, 'navWallets'), iconName: 'wallet' },
+    { id: 'groups', label: t(lang, 'navGroups'), iconName: 'users' },
   ];
   const desktopNavItems = [
-    ...mobileNavItems,
+    { id: 'overview', label: t(lang, 'navOverview'), iconName: 'home' },
+    { id: 'review', label: t(lang, 'navReview'), iconName: 'list', badge: pendingCount },
+    { id: 'analytics', label: t(lang, 'navAnalytics'), iconName: 'chartBar' },
+    { id: 'wallets', label: t(lang, 'navWallets'), iconName: 'wallet' },
+    { id: 'groups', label: t(lang, 'navGroups'), iconName: 'users' },
     { id: 'settings', label: t(lang, 'navSettings'), iconName: 'gear' },
   ];
   const topBarTitleMap = {
     overview: t(lang, 'myAccountsTitle'),
     review: t(lang, 'navReview'),
     analytics: t(lang, 'navAnalytics'),
-    wallets: t(lang, 'navWallets'),
+    groups: t(lang, 'groupsTitle'),
     settings: t(lang, 'navSettings'),
   };
   const topBarTitle = topBarTitleMap[state.route] || t(lang, 'appName');
-  const showMonthPill = state.route === 'analytics' || state.route === 'wallets';
+  const showMonthPill = state.route === 'analytics';
   const routeChanged = lastRenderedRoute !== null && lastRenderedRoute !== state.route;
   lastRenderedRoute = state.route;
 
@@ -1021,15 +1149,21 @@ function renderShell() {
 
         <nav class="sidebar-nav" aria-label="Primary">
           ${desktopNavItems
-            .map(
-              (item) => `
-            <a href="${escapeHtml(buildHref(item.id))}" class="sidebar-item ${state.route === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.route === item.id ? 'aria-current="page"' : ''}>
+            .map((item) => {
+              const isSidebarActive =
+                item.id === 'wallets'
+                  ? state.route === 'analytics' && state.planTab === 'budgets'
+                  : item.id === 'analytics'
+                    ? state.route === 'analytics' && state.planTab !== 'budgets'
+                    : state.route === item.id;
+              return `
+            <a href="${escapeHtml(buildHref(item.id))}" class="sidebar-item ${isSidebarActive ? 'active' : ''}" data-nav="${item.id}" ${isSidebarActive ? 'aria-current="page"' : ''}>
               ${icon(item.iconName, 20)}
               <span>${escapeHtml(item.label)}</span>
               ${item.badge > 0 ? `<span class="sidebar-badge tabular">${item.badge}</span>` : ''}
             </a>
-          `
-            )
+          `;
+            })
             .join('')}
         </nav>
       </aside>
@@ -1055,6 +1189,14 @@ function renderShell() {
                   ? `<button type="button" class="top-action-pill" data-action="open-paste-modal">
                       ${icon('clipboard', 14)}
                       <span>${escapeHtml(lang === 'vi' ? 'Dán tin' : 'Paste')}</span>
+                    </button>`
+                  : ''
+              }
+              ${
+                state.route === 'groups' && groupCount > 0
+                  ? `<button type="button" class="top-create-pill" data-action="open-group-form">
+                      ${icon('plus', 14)}
+                      <span>${escapeHtml(t(lang, 'createGroupBtn'))}</span>
                     </button>`
                   : ''
               }
@@ -1429,6 +1571,254 @@ function closeSavingsLedger() {
       opener.focus({ preventScroll: true });
     }
   });
+}
+
+function getTodayDateKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function buildGroupOccurredAt(dateKey) {
+  const now = new Date();
+  const [y, m, d] = String(dateKey || getTodayDateKey()).split('-').map(Number);
+  if (y && m && d) {
+    return toLocalOffsetIso(y, m, d, now.getHours(), now.getMinutes());
+  }
+  return toLocalOffsetIso(now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes());
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      // fall through to textarea fallback
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function renderGroupDetailModal(moveInitialFocus = false) {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.groupDetail.groupId) {
+    if (groupDetailDialog.open) groupDetailDialog.close();
+    groupDetailDialog.innerHTML = '';
+    return;
+  }
+  const html = renderGroupDetailSheet(effectiveState());
+  if (!html) {
+    closeGroupDetail();
+    return;
+  }
+  const wasOpen = groupDetailDialog.open;
+  const focusSaved = wasOpen && !moveInitialFocus ? captureFocusState(groupDetailDialog) : null;
+  const prevScroll = wasOpen ? groupDetailDialog.querySelector('.wd-scroll-body') : null;
+  const prevScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+
+  groupDetailDialog.innerHTML = html;
+
+  const nextScroll = groupDetailDialog.querySelector('.wd-scroll-body');
+  if (nextScroll && prevScrollTop > 0) {
+    nextScroll.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    cancelDialogClose(groupDetailDialog);
+    groupDetailDialog.showModal();
+    const initialEl =
+      groupDetailDialog.querySelector('[data-action="close-modals"]') ||
+      groupDetailDialog.querySelector('button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(groupDetailDialog);
+    if (!moveInitialFocus) {
+      restoreFocusState(groupDetailDialog, focusSaved);
+    }
+  }
+}
+
+function openGroupDetail(groupId, openerEl = null) {
+  cancelDialogClose(groupDetailDialog);
+  groupDetailOpener = openerEl || (document.activeElement !== document.body ? document.activeElement : null);
+  syncVisualViewport();
+  state.groupDetail = { groupId, tab: 'history' };
+  renderGroupDetailModal(true);
+}
+
+function closeGroupDetail() {
+  const opener = groupDetailOpener;
+  groupDetailOpener = null;
+  state.groupDetail = { groupId: null, tab: 'history' };
+  closeDialogWithMotion(groupDetailDialog, () => {
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+      opener.focus({ preventScroll: true });
+    }
+  });
+}
+
+function renderGroupActionModal(moveInitialFocus = false) {
+  if (!state.snapshot) return;
+  ensureMount();
+  if (!state.groupAction || !state.groupAction.mode) {
+    if (groupActionDialog.open) groupActionDialog.close();
+    groupActionDialog.innerHTML = '';
+    return;
+  }
+  const html = renderGroupActionSheet(effectiveState());
+  if (!html) {
+    closeGroupAction();
+    return;
+  }
+  const wasOpen = groupActionDialog.open;
+  const focusSaved = wasOpen && !moveInitialFocus ? captureFocusState(groupActionDialog) : null;
+  const prevBody = wasOpen ? groupActionDialog.querySelector('.sheet-body') : null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+
+  groupActionDialog.innerHTML = html;
+
+  const nextBody = groupActionDialog.querySelector('.sheet-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
+
+  if (!wasOpen) {
+    cancelDialogClose(groupActionDialog);
+    groupActionDialog.showModal();
+    const initialEl =
+      groupActionDialog.querySelector('[data-initial-focus]') ||
+      groupActionDialog.querySelector('input, button');
+    initialEl?.focus({ preventScroll: true });
+  } else {
+    cancelDialogClose(groupActionDialog);
+    if (!moveInitialFocus) {
+      restoreFocusState(groupActionDialog, focusSaved);
+    }
+  }
+}
+
+function openGroupAction(actionState, openerEl = null) {
+  cancelDialogClose(groupActionDialog);
+  groupActionOpener = openerEl || (document.activeElement !== document.body ? document.activeElement : null);
+  syncVisualViewport();
+  state.groupAction = actionState;
+  renderGroupActionModal(true);
+}
+
+function closeGroupAction() {
+  const opener = groupActionOpener;
+  groupActionOpener = null;
+  state.groupAction = null;
+  closeDialogWithMotion(groupActionDialog, () => {
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+      opener.focus({ preventScroll: true });
+    }
+  });
+}
+
+function patchGroupCollectSummaryDom() {
+  const ga = state.groupAction;
+  if (!ga || ga.mode !== 'collect-form' || !groupActionDialog?.open || !state.snapshot) return;
+  const group = (state.snapshot.groups || []).find((g) => g.id === ga.groupId);
+  if (!group) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const ledger = computeGroupLedger(group, state.snapshot.groupEntries || []);
+  const amountVal = Number(String(ga.amountDigits || '').replace(/\D/g, '')) || 0;
+  const isEdit = Boolean(ga.editingEntryId);
+  const collectMode = isEdit ? 'single' : ga.collectMode === 'single' ? 'single' : 'batch';
+  const paidIds = new Set(ga.paidMemberIds || []);
+  const paidCount = ledger.activeMembers.filter((m) => paidIds.has(m.id)).length;
+  const canSubmit = amountVal > 0 && (collectMode === 'batch' ? paidCount > 0 : Boolean(ga.singleMemberId));
+
+  const previewEl = groupActionDialog.querySelector('[data-role="group-collect-preview"]');
+  if (previewEl) {
+    previewEl.textContent = `${paidCount}/${ledger.activeMemberCount} • ${formatVnd(paidCount * amountVal, lang)}`;
+  }
+  const submitBtn = groupActionDialog.querySelector('[data-role="group-collect-submit"]');
+  if (submitBtn) {
+    submitBtn.disabled = !canSubmit;
+    submitBtn.textContent =
+      collectMode === 'batch'
+        ? t(lang, 'groupRecordBatchCta', { count: paidCount })
+        : t(lang, 'groupSaveContribCta');
+  }
+}
+
+function patchGroupExpenseSummaryDom() {
+  const ga = state.groupAction;
+  if (!ga || ga.mode !== 'expense-form' || !groupActionDialog?.open || !state.snapshot) return;
+  const group = (state.snapshot.groups || []).find((g) => g.id === ga.groupId);
+  if (!group) return;
+  const lang = state.snapshot.settings?.language || 'vi';
+  const ledger = computeGroupLedger(group, state.snapshot.groupEntries || []);
+  const totalAmount = Number(String(ga.totalDigits || '').replace(/\D/g, '')) || 0;
+  const splitMode = ga.splitMode === 'custom' ? 'custom' : 'equal';
+  const selectedIds = (ga.selectedMemberIds || []).filter((id) => ledger.memberById.has(id));
+  const customNums = {};
+  for (const [mid, d] of Object.entries(ga.customDigits || {})) {
+    customNums[mid] = Number(String(d || '').replace(/\D/g, '')) || 0;
+  }
+  const validation = validateExpenseAllocations({
+    totalAmount,
+    splitMode,
+    selectedMemberIds: selectedIds,
+    customAmounts: customNums,
+    personalNotes: ga.personalNotes || {},
+  });
+
+  if (splitMode === 'equal') {
+    const previewEl = groupActionDialog.querySelector('[data-role="group-equal-preview"]');
+    if (previewEl) {
+      previewEl.innerHTML =
+        selectedIds.length > 0 && totalAmount > 0
+          ? validation.allocations
+              .map((a) => {
+                const mName = ledger.memberById.get(a.memberId)?.name || '';
+                return `<span class="group-equal-pill">${escapeHtml(mName)}: ${escapeHtml(formatVnd(a.amount, lang))}</span>`;
+              })
+              .join('')
+          : `<span class="text-muted">${escapeHtml(t(lang, 'groupParticipantsLabel'))}</span>`;
+    }
+  } else {
+    const bar = groupActionDialog.querySelector('[data-role="group-expense-validation"]');
+    if (bar) {
+      bar.className = `group-validation-bar is-${validation.status}`;
+      const statusText =
+        validation.status === 'exact'
+          ? t(lang, 'splitMatchedExact')
+          : validation.status === 'under'
+            ? t(lang, 'splitRemainingLabel', { amount: formatVnd(validation.diff, lang) })
+            : validation.status === 'over'
+              ? t(lang, 'splitOverLabel', { amount: formatVnd(Math.abs(validation.diff), lang) })
+              : '';
+      bar.innerHTML = `
+        <span class="tabular" data-role="group-validation-text">${escapeHtml(statusText)}</span>
+        ${
+          validation.allocSum > 0 && validation.status !== 'exact'
+            ? `<button type="button" class="group-sync-total-btn tabular" data-action="group-expense-sync-total" data-sum="${validation.allocSum}">${escapeHtml(t(lang, 'groupSyncTotalBtn', { amount: formatVnd(validation.allocSum, lang) }))}</button>`
+            : ''
+        }
+      `;
+    }
+  }
+
+  const submitBtn = groupActionDialog.querySelector('[data-role="group-expense-submit"]');
+  if (submitBtn) submitBtn.disabled = !validation.valid;
 }
 
 function renderWalletSheet() {
@@ -2446,6 +2836,8 @@ function renderAll() {
   renderShell();
   renderSavingsLedgerModal();
   renderWalletDetailModal();
+  renderGroupDetailModal();
+  renderGroupActionModal();
   renderQuickAddModal();
   renderPasteModalDialog();
   renderTxDetailModal();
@@ -2820,8 +3212,17 @@ document.addEventListener('click', async (e) => {
       closeSavingsLedger();
       return;
     }
+    if (ownerDialog === groupActionDialog) {
+      closeGroupAction();
+      return;
+    }
+    if (ownerDialog === groupDetailDialog) {
+      closeGroupDetail();
+      return;
+    }
     if (state.timePicker.open) closeTimePicker();
     if (hasOpenWalletSheet()) closeWalletSheet();
+    if (state.groupAction) closeGroupAction();
     if (state.splitBill.open) closeSplitBillModal();
     if (state.quickAdd.open) closeQuickAdd();
     if (state.showPasteModal) closePasteModal();
@@ -3518,8 +3919,248 @@ document.addEventListener('click', async (e) => {
   } else if (action === 'post-recurring') {
     await ledgerStore.postRecurringForMonth(actionEl.getAttribute('data-rule-id'), state.currentMonthKey);
   } else if (action === 'set-plan-tab') {
-    state.planTab = actionEl.getAttribute('data-tab') || 'budgets';
+    state.planTab = actionEl.getAttribute('data-tab') || 'reports';
+    syncUrl(false);
     renderShell();
+  } else if (action === 'open-group-detail') {
+    const groupId = actionEl.getAttribute('data-group-id');
+    if (groupId) openGroupDetail(groupId, actionEl);
+  } else if (action === 'set-group-tab') {
+    const nextTab = actionEl.getAttribute('data-tab') || 'history';
+    state.groupDetail.tab = ['history', 'members', 'summary'].includes(nextTab) ? nextTab : 'history';
+    renderGroupDetailModal();
+  } else if (action === 'open-group-form') {
+    e.stopPropagation();
+    const editingGroupId = actionEl.getAttribute('data-group-id') || null;
+    const existingGroup = editingGroupId
+      ? (state.snapshot?.groups || []).find((g) => g.id === editingGroupId)
+      : null;
+    openGroupAction(
+      {
+        mode: 'group-form',
+        editingGroupId: existingGroup ? existingGroup.id : null,
+        name: existingGroup ? existingGroup.name : '',
+        defaultContribDigits:
+          existingGroup && existingGroup.defaultContribution > 0
+            ? String(existingGroup.defaultContribution)
+            : '',
+        members: existingGroup
+          ? (existingGroup.members || [])
+              .filter((m) => !m.isArchived)
+              .map((m) => ({ id: m.id, name: m.name }))
+          : [],
+        memberDraft: '',
+        confirmDelete: false,
+        error: '',
+      },
+      actionEl
+    );
+  } else if (action === 'group-form-add-member' && state.groupAction?.mode === 'group-form') {
+    const raw = String(state.groupAction.memberDraft || '').trim();
+    if (!raw) {
+      document.getElementById('group-new-member-input')?.focus();
+      return;
+    }
+    const additions = raw
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const mName of additions) {
+      state.groupAction.members.push({ id: `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: mName });
+    }
+    state.groupAction.memberDraft = '';
+    state.groupAction.error = '';
+    renderGroupActionModal();
+    document.getElementById('group-new-member-input')?.focus({ preventScroll: true });
+  } else if (action === 'group-form-remove-member' && state.groupAction?.mode === 'group-form') {
+    const idx = Number(actionEl.getAttribute('data-idx'));
+    if (Number.isInteger(idx) && idx >= 0 && idx < state.groupAction.members.length) {
+      state.groupAction.members.splice(idx, 1);
+      renderGroupActionModal();
+    }
+  } else if (action === 'delete-group' && state.groupAction?.mode === 'group-form') {
+    const groupId = state.groupAction.editingGroupId;
+    if (!groupId) return;
+    if (!state.groupAction.confirmDelete) {
+      state.groupAction.confirmDelete = true;
+      renderGroupActionModal();
+      return;
+    }
+    await ledgerStore.deleteGroup(groupId);
+    closeGroupAction();
+    if (state.groupDetail.groupId === groupId) {
+      closeGroupDetail();
+    }
+    showToast(t(lang, 'groupDeletedToast'));
+  } else if (action === 'open-group-collect-form') {
+    const groupId = state.groupDetail.groupId;
+    const group = (state.snapshot?.groups || []).find((g) => g.id === groupId);
+    if (!group) return;
+    const activeMembers = (group.members || []).filter((m) => !m.isArchived);
+    openGroupAction(
+      {
+        mode: 'collect-form',
+        groupId: group.id,
+        editingEntryId: null,
+        collectMode: 'batch',
+        amountDigits: group.defaultContribution > 0 ? String(group.defaultContribution) : '',
+        title: '',
+        dateKey: getTodayDateKey(),
+        paidMemberIds: activeMembers.map((m) => m.id),
+        singleMemberId: activeMembers[0]?.id || '',
+      },
+      actionEl
+    );
+  } else if (action === 'group-collect-mode' && state.groupAction?.mode === 'collect-form') {
+    state.groupAction.collectMode = actionEl.getAttribute('data-mode') === 'single' ? 'single' : 'batch';
+    renderGroupActionModal();
+  } else if (action === 'group-collect-pick-member' && state.groupAction?.mode === 'collect-form') {
+    state.groupAction.singleMemberId = actionEl.getAttribute('data-member-id') || '';
+    renderGroupActionModal();
+  } else if (action === 'open-group-expense-form') {
+    const groupId = state.groupDetail.groupId;
+    const group = (state.snapshot?.groups || []).find((g) => g.id === groupId);
+    if (!group) return;
+    const activeMembers = (group.members || []).filter((m) => !m.isArchived);
+    openGroupAction(
+      {
+        mode: 'expense-form',
+        groupId: group.id,
+        editingEntryId: null,
+        totalDigits: '',
+        totalManuallyEdited: false,
+        title: '',
+        dateKey: getTodayDateKey(),
+        selectedMemberIds: activeMembers.map((m) => m.id),
+        splitMode: 'equal',
+        showEqualNotes: false,
+        customDigits: {},
+        personalNotes: {},
+      },
+      actionEl
+    );
+  } else if (action === 'group-expense-toggle-all' && state.groupAction?.mode === 'expense-form') {
+    const group = (state.snapshot?.groups || []).find((g) => g.id === state.groupAction.groupId);
+    const activeIds = (group?.members || []).filter((m) => !m.isArchived).map((m) => m.id);
+    const allSelected = activeIds.length > 0 && activeIds.every((id) => state.groupAction.selectedMemberIds.includes(id));
+    state.groupAction.selectedMemberIds = allSelected ? [] : [...activeIds];
+    renderGroupActionModal();
+  } else if (action === 'group-expense-toggle-member' && state.groupAction?.mode === 'expense-form') {
+    const mid = actionEl.getAttribute('data-member-id');
+    if (!mid) return;
+    const idx = state.groupAction.selectedMemberIds.indexOf(mid);
+    if (idx >= 0) state.groupAction.selectedMemberIds.splice(idx, 1);
+    else state.groupAction.selectedMemberIds.push(mid);
+    renderGroupActionModal();
+  } else if (action === 'group-expense-split-mode' && state.groupAction?.mode === 'expense-form') {
+    const nextMode = actionEl.getAttribute('data-mode') === 'custom' ? 'custom' : 'equal';
+    state.groupAction.splitMode = nextMode;
+    renderGroupActionModal();
+  } else if (action === 'group-expense-toggle-notes' && state.groupAction?.mode === 'expense-form') {
+    state.groupAction.showEqualNotes = !state.groupAction.showEqualNotes;
+    renderGroupActionModal();
+  } else if (action === 'group-expense-sync-total' && state.groupAction?.mode === 'expense-form') {
+    const sum = Number(actionEl.getAttribute('data-sum') || 0);
+    if (sum > 0) {
+      state.groupAction.totalDigits = String(Math.round(sum));
+      state.groupAction.totalManuallyEdited = true;
+      const totalInp = document.getElementById('group-expense-total-input');
+      if (totalInp) {
+        totalInp.value = state.groupAction.totalDigits;
+        syncCurrencyInputElement(totalInp, { preserveCaret: false });
+      }
+      patchGroupExpenseSummaryDom();
+    }
+  } else if (action === 'group-pick-date' && (state.groupAction?.mode === 'collect-form' || state.groupAction?.mode === 'expense-form')) {
+    state.groupAction.dateKey = actionEl.getAttribute('data-date-key') || getTodayDateKey();
+    renderGroupActionModal();
+  } else if (action === 'open-group-entry-detail') {
+    const entryId = actionEl.getAttribute('data-entry-id');
+    const entry = (state.snapshot?.groupEntries || []).find((it) => it.id === entryId);
+    if (entry) {
+      openGroupAction(
+        {
+          mode: 'entry-detail',
+          groupId: entry.groupId,
+          entryId: entry.id,
+        },
+        actionEl
+      );
+    }
+  } else if (action === 'open-group-member-detail') {
+    const memberId = actionEl.getAttribute('data-member-id');
+    const groupId = state.groupDetail.groupId;
+    if (groupId && memberId) {
+      openGroupAction(
+        {
+          mode: 'member-detail',
+          groupId,
+          memberId,
+        },
+        actionEl
+      );
+    }
+  } else if (action === 'edit-group-entry') {
+    const entryId = actionEl.getAttribute('data-entry-id');
+    const entry = (state.snapshot?.groupEntries || []).find((it) => it.id === entryId);
+    if (!entry) return;
+    if (entry.kind === 'contribution') {
+      openGroupAction(
+        {
+          mode: 'collect-form',
+          groupId: entry.groupId,
+          editingEntryId: entry.id,
+          collectMode: 'single',
+          amountDigits: String(entry.amount || ''),
+          title: entry.title || '',
+          dateKey: toDateKey(entry.occurredAt) || getTodayDateKey(),
+          paidMemberIds: [entry.memberId],
+          singleMemberId: entry.memberId || '',
+        },
+        actionEl
+      );
+    } else {
+      const customDigits = {};
+      const personalNotes = {};
+      const selectedMemberIds = [];
+      for (const a of entry.allocations || []) {
+        selectedMemberIds.push(a.memberId);
+        customDigits[a.memberId] = a.amount > 0 ? String(a.amount) : '';
+        if (a.personalNote) personalNotes[a.memberId] = a.personalNote;
+      }
+      openGroupAction(
+        {
+          mode: 'expense-form',
+          groupId: entry.groupId,
+          editingEntryId: entry.id,
+          totalDigits: String(entry.amount || ''),
+          totalManuallyEdited: true,
+          title: entry.title || '',
+          dateKey: toDateKey(entry.occurredAt) || getTodayDateKey(),
+          selectedMemberIds,
+          splitMode: entry.splitMode === 'custom' ? 'custom' : 'equal',
+          showEqualNotes: Object.keys(personalNotes).length > 0,
+          customDigits,
+          personalNotes,
+        },
+        actionEl
+      );
+    }
+  } else if (action === 'delete-group-entry') {
+    const entryId = actionEl.getAttribute('data-entry-id');
+    if (entryId) {
+      await ledgerStore.deleteGroupEntry(entryId);
+      closeGroupAction();
+      showToast(t(lang, 'groupEntryDeletedToast'));
+    }
+  } else if (action === 'copy-group-settlement') {
+    const groupId = state.groupDetail.groupId;
+    const group = (state.snapshot?.groups || []).find((g) => g.id === groupId);
+    if (!group) return;
+    const ledger = computeGroupLedger(group, state.snapshot?.groupEntries || []);
+    const text = formatGroupSettlementText(group, ledger, lang);
+    await copyTextToClipboard(text);
+    showToast(t(lang, 'groupCopiedToast'));
   } else if (action === 'set-cat-filter') {
     state.categoryFilterType = actionEl.getAttribute('data-type') || 'expense';
     renderShell();
@@ -3724,6 +4365,36 @@ document.addEventListener('click', async (e) => {
           row.amountDigits = '';
           patchSplitBillSummaryDom();
         }
+      } else if (state.groupAction) {
+        const gAct = inputEl.getAttribute('data-input-action');
+        if (gAct === 'group-form-default-contrib' && state.groupAction.mode === 'group-form') {
+          state.groupAction.defaultContribDigits = '';
+        } else if (gAct === 'group-collect-amount' && state.groupAction.mode === 'collect-form') {
+          state.groupAction.amountDigits = '';
+          patchGroupCollectSummaryDom();
+        } else if (gAct === 'group-expense-total' && state.groupAction.mode === 'expense-form') {
+          state.groupAction.totalDigits = '';
+          state.groupAction.totalManuallyEdited = false;
+          patchGroupExpenseSummaryDom();
+        } else if (gAct === 'group-expense-custom-amt' && state.groupAction.mode === 'expense-form') {
+          const mid = inputEl.getAttribute('data-member-id');
+          if (mid) {
+            state.groupAction.customDigits[mid] = '';
+            if (!state.groupAction.totalManuallyEdited) {
+              const sum = (state.groupAction.selectedMemberIds || []).reduce(
+                (acc, id) => acc + (Number(String(state.groupAction.customDigits[id] || '').replace(/\D/g, '')) || 0),
+                0
+              );
+              state.groupAction.totalDigits = sum > 0 ? String(sum) : '';
+              const totalInp = document.getElementById('group-expense-total-input');
+              if (totalInp) {
+                totalInp.value = state.groupAction.totalDigits;
+                syncCurrencyInputElement(totalInp, { preserveCaret: false });
+              }
+            }
+            patchGroupExpenseSummaryDom();
+          }
+        }
       }
       inputEl.focus({ preventScroll: true });
     }
@@ -3771,6 +4442,36 @@ document.addEventListener('click', async (e) => {
         if (row) {
           row.amountDigits = synced.digits;
           patchSplitBillSummaryDom();
+        }
+      } else if (state.groupAction) {
+        const gAct = inputEl.getAttribute('data-input-action');
+        if (gAct === 'group-form-default-contrib' && state.groupAction.mode === 'group-form') {
+          state.groupAction.defaultContribDigits = synced.digits;
+        } else if (gAct === 'group-collect-amount' && state.groupAction.mode === 'collect-form') {
+          state.groupAction.amountDigits = synced.digits;
+          patchGroupCollectSummaryDom();
+        } else if (gAct === 'group-expense-total' && state.groupAction.mode === 'expense-form') {
+          state.groupAction.totalDigits = synced.digits;
+          state.groupAction.totalManuallyEdited = synced.numericValue > 0;
+          patchGroupExpenseSummaryDom();
+        } else if (gAct === 'group-expense-custom-amt' && state.groupAction.mode === 'expense-form') {
+          const mid = inputEl.getAttribute('data-member-id');
+          if (mid) {
+            state.groupAction.customDigits[mid] = synced.digits;
+            if (!state.groupAction.totalManuallyEdited) {
+              const sum = (state.groupAction.selectedMemberIds || []).reduce(
+                (acc, id) => acc + (Number(String(state.groupAction.customDigits[id] || '').replace(/\D/g, '')) || 0),
+                0
+              );
+              state.groupAction.totalDigits = sum > 0 ? String(sum) : '';
+              const totalInp = document.getElementById('group-expense-total-input');
+              if (totalInp) {
+                totalInp.value = state.groupAction.totalDigits;
+                syncCurrencyInputElement(totalInp, { preserveCaret: false });
+              }
+            }
+            patchGroupExpenseSummaryDom();
+          }
         }
       }
       inputEl.focus({ preventScroll: true });
@@ -3924,7 +4625,55 @@ document.addEventListener('input', (e) => {
         row.amountDigits = synced.digits;
         patchSplitBillSummaryDom();
       }
+    } else if (state.groupAction) {
+      const gAct = e.target.getAttribute('data-input-action');
+      if (gAct === 'group-form-default-contrib' && state.groupAction.mode === 'group-form') {
+        state.groupAction.defaultContribDigits = synced.digits;
+      } else if (gAct === 'group-collect-amount' && state.groupAction.mode === 'collect-form') {
+        state.groupAction.amountDigits = synced.digits;
+        patchGroupCollectSummaryDom();
+      } else if (gAct === 'group-expense-total' && state.groupAction.mode === 'expense-form') {
+        state.groupAction.totalDigits = synced.digits;
+        state.groupAction.totalManuallyEdited = synced.numericValue > 0;
+        patchGroupExpenseSummaryDom();
+      } else if (gAct === 'group-expense-custom-amt' && state.groupAction.mode === 'expense-form') {
+        const mid = e.target.getAttribute('data-member-id');
+        if (mid) {
+          state.groupAction.customDigits[mid] = synced.digits;
+          if (!state.groupAction.totalManuallyEdited) {
+            const sum = (state.groupAction.selectedMemberIds || []).reduce(
+              (acc, id) => acc + (Number(String(state.groupAction.customDigits[id] || '').replace(/\D/g, '')) || 0),
+              0
+            );
+            state.groupAction.totalDigits = sum > 0 ? String(sum) : '';
+            const totalInp = document.getElementById('group-expense-total-input');
+            if (totalInp) {
+              totalInp.value = state.groupAction.totalDigits;
+              syncCurrencyInputElement(totalInp, { preserveCaret: false });
+            }
+          }
+          patchGroupExpenseSummaryDom();
+        }
+      }
     }
+  } else if (action === 'group-form-name' && state.groupAction?.mode === 'group-form') {
+    state.groupAction.name = e.target.value;
+    state.groupAction.error = '';
+  } else if (action === 'group-form-new-member-draft' && state.groupAction?.mode === 'group-form') {
+    state.groupAction.memberDraft = e.target.value;
+    state.groupAction.error = '';
+  } else if (action === 'group-form-member-rename' && state.groupAction?.mode === 'group-form') {
+    const idx = Number(e.target.getAttribute('data-idx'));
+    if (Number.isInteger(idx) && state.groupAction.members[idx]) {
+      state.groupAction.members[idx].name = e.target.value;
+    }
+  } else if (action === 'group-collect-title' && state.groupAction?.mode === 'collect-form') {
+    state.groupAction.title = e.target.value;
+  } else if (action === 'group-expense-title' && state.groupAction?.mode === 'expense-form') {
+    state.groupAction.title = e.target.value;
+  } else if (action === 'group-expense-personal-note' && state.groupAction?.mode === 'expense-form') {
+    const mid = e.target.getAttribute('data-member-id');
+    if (mid) state.groupAction.personalNotes[mid] = e.target.value;
   } else if (action === 'split-item-label' && state.splitBill.open) {
     const uid = e.target.getAttribute('data-uid');
     const row = uid ? state.splitBill.items.find((it) => it.uid === uid) : null;
@@ -4062,6 +4811,21 @@ document.addEventListener('change', async (e) => {
 
   if (action === 'toggle-clear-reset-balances') {
     state.clearHistoryResetBalances = Boolean(e.target.checked);
+  } else if (action === 'group-collect-toggle-member' && state.groupAction?.mode === 'collect-form') {
+    const mid = e.target.getAttribute('data-member-id');
+    if (mid) {
+      const set = new Set(state.groupAction.paidMemberIds || []);
+      if (e.target.checked) set.add(mid);
+      else set.delete(mid);
+      state.groupAction.paidMemberIds = Array.from(set);
+      patchGroupCollectSummaryDom();
+    }
+  } else if (action === 'group-custom-date' && (state.groupAction?.mode === 'collect-form' || state.groupAction?.mode === 'expense-form')) {
+    const val = String(e.target.value || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      state.groupAction.dateKey = val;
+      renderGroupActionModal();
+    }
   } else if (action === 'split-toggle-merge' && state.splitBill.open) {
     state.splitBill.mergeSameCategory = Boolean(e.target.checked);
     patchSplitBillSummaryDom();
@@ -4418,11 +5182,152 @@ document.addEventListener('submit', async (e) => {
     await refreshSnapshot();
     renderTxDetailModal();
     showToast(t(lang, 'txUpdatedToast'));
+  } else if (formType === 'save-group' && state.groupAction?.mode === 'group-form') {
+    const cleanName = String(state.groupAction.name || fd.get('name') || '').trim();
+    const defaultContribution = parseCurrencyValue(
+      state.groupAction.defaultContribDigits || fd.get('defaultContribution') || ''
+    );
+    const membersDraft = [...(state.groupAction.members || [])];
+    const pendingMember = String(state.groupAction.memberDraft || '').trim();
+    if (pendingMember) {
+      pendingMember
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((mName) => {
+          membersDraft.push({ id: `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: mName });
+        });
+    }
+    const validMembers = membersDraft.filter((m) => String(m?.name || '').trim().length > 0);
+    if (!cleanName || validMembers.length === 0) {
+      state.groupAction.error = t(lang, 'groupNeedMemberError');
+      renderGroupActionModal();
+      return;
+    }
+
+    if (state.groupAction.editingGroupId) {
+      await ledgerStore.updateGroup(state.groupAction.editingGroupId, {
+        name: cleanName,
+        defaultContribution,
+        members: validMembers,
+      });
+      closeGroupAction();
+      showToast(t(lang, 'groupUpdatedToast'));
+    } else {
+      const created = await ledgerStore.createGroup({
+        name: cleanName,
+        defaultContribution,
+        memberNames: validMembers.map((m) => m.name),
+      });
+      closeGroupAction();
+      showToast(t(lang, 'groupCreatedToast', { name: created.name }));
+    }
+  } else if (formType === 'save-group-collect' && state.groupAction?.mode === 'collect-form') {
+    const ga = state.groupAction;
+    const amount = parseCurrencyValue(ga.amountDigits || fd.get('amount') || '');
+    if (amount <= 0) return;
+    const title = String(ga.title || fd.get('title') || '').trim();
+    const occurredAt = buildGroupOccurredAt(ga.dateKey);
+
+    if (ga.editingEntryId) {
+      await ledgerStore.updateGroupContribution(ga.editingEntryId, {
+        memberId: ga.singleMemberId,
+        amount,
+        title,
+        occurredAt,
+      });
+      closeGroupAction();
+      showToast(t(lang, 'groupContribSavedToast'));
+      return;
+    }
+
+    const group = (state.snapshot?.groups || []).find((g) => g.id === ga.groupId);
+    const activeIds = (group?.members || []).filter((m) => !m.isArchived).map((m) => m.id);
+    const items =
+      ga.collectMode === 'single'
+        ? ga.singleMemberId
+          ? [{ memberId: ga.singleMemberId, amount, title, occurredAt }]
+          : []
+        : activeIds
+            .filter((id) => (ga.paidMemberIds || []).includes(id))
+            .map((memberId) => ({ memberId, amount, title, occurredAt }));
+    if (items.length === 0) return;
+
+    await ledgerStore.addGroupContributions(ga.groupId, items);
+    closeGroupAction();
+    showToast(t(lang, 'groupContribSavedToast'));
+  } else if (formType === 'save-group-expense' && state.groupAction?.mode === 'expense-form') {
+    const ga = state.groupAction;
+    const group = (state.snapshot?.groups || []).find((g) => g.id === ga.groupId);
+    if (!group) return;
+    const totalAmount = parseCurrencyValue(ga.totalDigits || fd.get('totalAmount') || '');
+    const customNums = {};
+    for (const [mid, d] of Object.entries(ga.customDigits || {})) {
+      customNums[mid] = Number(String(d || '').replace(/\D/g, '')) || 0;
+    }
+    const validation = validateExpenseAllocations({
+      totalAmount,
+      splitMode: ga.splitMode,
+      selectedMemberIds: ga.selectedMemberIds || [],
+      customAmounts: customNums,
+      personalNotes: ga.personalNotes || {},
+    });
+    if (!validation.valid) {
+      patchGroupExpenseSummaryDom();
+      return;
+    }
+    const title = String(ga.title || fd.get('title') || '').trim();
+    const occurredAt = buildGroupOccurredAt(ga.dateKey);
+
+    if (ga.editingEntryId) {
+      await ledgerStore.updateGroupExpense(ga.editingEntryId, {
+        title,
+        amount: totalAmount,
+        splitMode: ga.splitMode,
+        allocations: validation.allocations,
+        occurredAt,
+      });
+    } else {
+      await ledgerStore.addGroupExpense(ga.groupId, {
+        title,
+        amount: totalAmount,
+        splitMode: ga.splitMode,
+        allocations: validation.allocations,
+        occurredAt,
+      });
+    }
+    closeGroupAction();
+    showToast(t(lang, 'groupExpenseSavedToast'));
   }
 });
 
 // Keyboard shortcuts: Enter on review note approves, 'N' opens Quick Add, Escape closes month menu
 document.addEventListener('keydown', async (e) => {
+  if (
+    e.key === 'Enter' &&
+    !e.isComposing &&
+    e.keyCode !== 229 &&
+    e.target?.id === 'group-new-member-input' &&
+    state.groupAction?.mode === 'group-form'
+  ) {
+    e.preventDefault();
+    const raw = String(e.target.value || '').trim();
+    if (raw) {
+      raw
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((mName) => {
+          state.groupAction.members.push({ id: `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: mName });
+        });
+      state.groupAction.memberDraft = '';
+      state.groupAction.error = '';
+      renderGroupActionModal();
+      document.getElementById('group-new-member-input')?.focus({ preventScroll: true });
+    }
+    return;
+  }
+
   if (
     e.key === 'Enter' &&
     !e.isComposing &&
@@ -4448,6 +5353,16 @@ document.addEventListener('keydown', async (e) => {
     return;
   }
 
+  if (
+    (e.key === 'Enter' || e.key === ' ') &&
+    e.target?.matches?.('.group-list-card[data-action="open-group-detail"]')
+  ) {
+    e.preventDefault();
+    const groupId = e.target.getAttribute('data-group-id');
+    if (groupId) openGroupDetail(groupId, e.target);
+    return;
+  }
+
   const activeTag = document.activeElement?.tagName;
   const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag);
 
@@ -4467,6 +5382,8 @@ document.addEventListener('keydown', async (e) => {
     !state.showPasteModal &&
     !state.selectedTxId &&
     !state.walletDetail.walletId &&
+    !state.groupDetail.groupId &&
+    !state.groupAction &&
     !state.showSavingsLedger &&
     !state.monthMenuOpen &&
     !hasOpenWalletSheet() &&
@@ -4487,12 +5404,17 @@ window.addEventListener(
 
 window.addEventListener('popstate', () => {
   state.route = getRouteFromLocation();
+  if (state.route === 'analytics') {
+    state.planTab = getInitialPlanTabFromLocation();
+  }
   if (state.route === 'review' && state.toast) {
     dismissToast({ immediate: true });
   }
   state.currentMonthKey = getMonthFromLocation();
   state.reviewTab = getReviewTabFromLocation();
   state.monthMenuOpen = false;
+  state.groupDetail = { groupId: null, tab: 'history' };
+  state.groupAction = null;
   resetWalletSheetFlags();
   state.dataSheetMode = null;
   state.dataActionError = '';
@@ -4633,6 +5555,14 @@ window.__handleAndroidBack = () => {
   }
   if (state.walletDetail.walletId) {
     closeWalletDetail();
+    return true;
+  }
+  if (state.groupAction) {
+    closeGroupAction();
+    return true;
+  }
+  if (state.groupDetail.groupId) {
+    closeGroupDetail();
     return true;
   }
   if (state.showSavingsLedger) {

@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'iet-pwa-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v29`;
-const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
+const CACHE_NAME = `${CACHE_PREFIX}v30`;
+const APP_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/groups', '/settings']);
 const APP_ASSETS = new Set([
   '/styles/tokens.css',
   '/styles/app.css',
@@ -19,6 +19,7 @@ const APP_ASSETS = new Set([
   '/src/lib/format/vnd.js',
   '/src/lib/i18n/dictionaries.js',
   '/src/lib/ledger/balances.js',
+  '/src/lib/ledger/group-fund.js',
   '/src/lib/native/android-bridge.js',
   '/src/lib/parsers/bank-notifications.js',
   '/src/lib/parsers/itemized-note.js',
@@ -30,6 +31,8 @@ const APP_ASSETS = new Set([
   '/src/ui/currency-input.js',
   '/src/ui/dom.js',
   '/src/ui/entity-icons.js',
+  '/src/ui/group-detail-sheet.js',
+  '/src/ui/groups-view.js',
   '/src/ui/icons.js',
   '/src/ui/overview-view.js',
   '/src/ui/quick-add-sheet.js',

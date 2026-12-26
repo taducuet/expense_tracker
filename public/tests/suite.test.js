@@ -56,6 +56,12 @@ import {
   smartCategorize,
 } from '../src/utils/smartCategorizer.js';
 import { computeNiceChartMax, renderDailyCashflowChart, resolveMtdCutoffDay } from '../src/ui/charts.js';
+import {
+  splitAmountEvenly,
+  validateExpenseAllocations,
+  computeGroupLedger,
+  formatGroupSettlementText,
+} from '../src/lib/ledger/group-fund.js';
 
 const results = [];
 
@@ -2035,6 +2041,282 @@ await test('7 new categories, updated smartCategorizer rules & non-destructive V
     categories: snap.categories,
   });
   assertEqual(resolvedCustomTravel.categoryId, 'cat_custom_travel');
+
+  store.db?.close();
+  if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {
+    indexedDB.deleteDatabase(dbName);
+  }
+});
+
+// 33. Group Fund pure math, allocation validation, ledger & Zalo settlement text
+await test('Group Fund pure math (splitAmountEvenly, validateExpenseAllocations, computeGroupLedger, formatGroupSettlementText)', () => {
+  // Exact integer VND rounding without losing 1 ₫
+  const s1 = splitAmountEvenly(100_000, ['m1', 'm2', 'm3']);
+  assertEqual(s1.length, 3);
+  assertEqual(s1[0].amount, 33_334);
+  assertEqual(s1[1].amount, 33_333);
+  assertEqual(s1[2].amount, 33_333);
+  assertEqual(s1.reduce((acc, r) => acc + r.amount, 0), 100_000);
+
+  const s2 = splitAmountEvenly(10, ['a', 'b', 'c']);
+  assertEqual(s2.map((r) => r.amount).join(','), '4,3,3');
+
+  const s3 = splitAmountEvenly(248_000, ['a', 'b', 'c', 'd', 'e']);
+  assertEqual(s3.every((r) => r.amount === 49_600), true);
+  assertEqual(splitAmountEvenly(50_000, []).length, 0);
+
+  // Allocation validation — equal & custom (exact, under, over, empty)
+  const vEqual = validateExpenseAllocations({
+    totalAmount: 100_000,
+    splitMode: 'equal',
+    selectedMemberIds: ['m1', 'm2', 'm3'],
+    personalNotes: { m1: '  Phở bò  ' },
+  });
+  assertEqual(vEqual.valid, true);
+  assertEqual(vEqual.status, 'exact');
+  assertEqual(vEqual.allocSum, 100_000);
+  assertEqual(vEqual.allocations[0].personalNote, 'Phở bò');
+
+  const vCustomUnder = validateExpenseAllocations({
+    totalAmount: 200_000,
+    splitMode: 'custom',
+    selectedMemberIds: ['m1', 'm2'],
+    customAmounts: { m1: 45_000, m2: 55_000 },
+  });
+  assertEqual(vCustomUnder.valid, false);
+  assertEqual(vCustomUnder.status, 'under');
+  assertEqual(vCustomUnder.diff, 100_000);
+
+  const vCustomOver = validateExpenseAllocations({
+    totalAmount: 100_000,
+    splitMode: 'custom',
+    selectedMemberIds: ['m1', 'm2'],
+    customAmounts: { m1: 70_000, m2: 50_000 },
+  });
+  assertEqual(vCustomOver.valid, false);
+  assertEqual(vCustomOver.status, 'over');
+  assertEqual(vCustomOver.diff, -20_000);
+
+  const vCustomExact = validateExpenseAllocations({
+    totalAmount: 200_000,
+    splitMode: 'custom',
+    selectedMemberIds: ['m1', 'm2', 'm4'],
+    customAmounts: { m1: 45_000, m2: 55_000, m4: 100_000 },
+    personalNotes: { m1: 'Phở bò tái', m4: 'Phở + trà đá' },
+  });
+  assertEqual(vCustomExact.valid, true);
+  assertEqual(vCustomExact.status, 'exact');
+  assertEqual(vCustomExact.diff, 0);
+
+  const vEmpty = validateExpenseAllocations({ totalAmount: 100_000, selectedMemberIds: [] });
+  assertEqual(vEmpty.valid, false);
+  assertEqual(vEmpty.status, 'empty');
+
+  // computeGroupLedger — N/N & A<N badges, personal notes, negative member count
+  const group = {
+    id: 'grp_1',
+    name: 'Quỹ phòng trọ',
+    defaultContribution: 500_000,
+    members: [
+      { id: 'm1', name: 'An', isArchived: false, sortOrder: 1 },
+      { id: 'm2', name: 'Bình', isArchived: false, sortOrder: 2 },
+      { id: 'm3', name: 'Cường', isArchived: false, sortOrder: 3 },
+      { id: 'm4', name: 'Dũng', isArchived: false, sortOrder: 4 },
+    ],
+  };
+  const entries = [
+    { id: 'e1', groupId: 'grp_1', kind: 'contribution', memberId: 'm1', amount: 500_000, title: 'Đóng quỹ T12', occurredAt: '2026-12-01T10:00:00Z' },
+    { id: 'e2', groupId: 'grp_1', kind: 'contribution', memberId: 'm2', amount: 500_000, title: 'Đóng quỹ T12', occurredAt: '2026-12-01T10:00:00Z' },
+    { id: 'e3', groupId: 'grp_1', kind: 'contribution', memberId: 'm3', amount: 500_000, title: 'Đóng quỹ T12', occurredAt: '2026-12-01T10:00:00Z' },
+    { id: 'e4', groupId: 'grp_1', kind: 'contribution', memberId: 'm4', amount: 100_000, title: 'Đóng lẻ', occurredAt: '2026-12-02T10:00:00Z' },
+    {
+      id: 'e5', groupId: 'grp_1', kind: 'expense', title: 'Tiền điện', amount: 200_000, splitMode: 'equal',
+      allocations: [
+        { memberId: 'm1', amount: 50_000, personalNote: '' },
+        { memberId: 'm2', amount: 50_000, personalNote: '' },
+        { memberId: 'm3', amount: 50_000, personalNote: '' },
+        { memberId: 'm4', amount: 50_000, personalNote: '' },
+      ],
+      occurredAt: '2026-12-05T12:00:00Z',
+    },
+    {
+      id: 'e6', groupId: 'grp_1', kind: 'expense', title: 'Ăn sáng', amount: 200_000, splitMode: 'custom',
+      allocations: [
+        { memberId: 'm1', amount: 45_000, personalNote: 'Phở bò tái' },
+        { memberId: 'm2', amount: 55_000, personalNote: 'Phở đặc biệt' },
+        { memberId: 'm4', amount: 100_000, personalNote: 'Phở + trà đá' },
+      ],
+      occurredAt: '2026-12-06T08:00:00Z',
+    },
+    // Entry belonging to another group must be ignored
+    { id: 'e_other', groupId: 'grp_other', kind: 'contribution', memberId: 'x1', amount: 999_000, title: 'Other', occurredAt: '2026-12-07T08:00:00Z' },
+  ];
+
+  const ledger = computeGroupLedger(group, entries);
+  assertEqual(ledger.totalCollected, 1_600_000);
+  assertEqual(ledger.totalSpent, 400_000);
+  assertEqual(ledger.fundBalance, 1_200_000);
+  assertEqual(ledger.negativeMemberCount, 1);
+
+  const expAll = ledger.annotatedEntries.find((a) => a.entry.id === 'e5');
+  assertEqual(expAll.isAllMembers, true);
+  assertEqual(expAll.participantCount, 4);
+  assertEqual(expAll.activeMemberCount, 4);
+
+  const expSub = ledger.annotatedEntries.find((a) => a.entry.id === 'e6');
+  assertEqual(expSub.isAllMembers, false);
+  assertEqual(expSub.participantCount, 3);
+  assertEqual(expSub.participantNames.join(', '), 'An, Bình, Dũng');
+
+  const an = ledger.memberLedgers.find((r) => r.member.id === 'm1');
+  assertEqual(an.balance, 405_000);
+  assertEqual(an.history[0].title, 'Ăn sáng');
+  assertEqual(an.history[0].personalNote, 'Phở bò tái');
+  assertEqual(an.history[0].signedAmount, -45_000);
+
+  const dung = ledger.memberLedgers.find((r) => r.member.id === 'm4');
+  assertEqual(dung.balance, -50_000);
+
+  const zaloVi = formatGroupSettlementText(group, ledger, 'vi', new Date(2026, 11, 26));
+  assert(zaloVi.includes('Quỹ phòng trọ'), 'Zalo text must include group name');
+  assert(zaloVi.includes('26/12/2026'), 'Zalo text must include formatted date');
+  assert(zaloVi.includes('1.200.000 ₫'), 'Zalo text must include fund balance');
+  assert(zaloVi.includes('Dũng: -50.000 ₫ (Cần đóng thêm 50.000 ₫)'), 'Zalo text must highlight negative member debt');
+});
+
+// 34. IndexedDB v1->v2 upgrade, Group CRUD, member archive safety & strict personal ledger isolation
+await test('IndexedDB v1->v2 upgrade, group CRUD, member archiving & personal ledger isolation', async () => {
+  const dbName = `iet_groups_v2_${Date.now()}`;
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const sName of ['wallets', 'categories', 'transactions', 'notification_records', 'category_rules', 'budgets', 'recurring_rules', 'settings', 'sync_outbox']) {
+        if (!db.objectStoreNames.contains(sName)) db.createObjectStore(sName, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(['wallets', 'transactions', 'settings'], 'readwrite');
+      tx.objectStore('wallets').put({ id: 'wallet_bidv', name: 'BIDV', type: 'bank', openingBalance: 10_000_000, isArchived: false, sortOrder: 1 });
+      tx.objectStore('transactions').put({ id: 'tx_keep', type: 'expense', amount: 80_000, walletId: 'wallet_bidv', categoryId: 'cat_food', note: 'Cơm trưa', occurredAt: '2026-12-10T12:00:00+07:00' });
+      tx.objectStore('settings').put({ id: 'user_settings', language: 'vi', theme: 'dark', walletsMigratedV2: true, categoriesMigratedV3: true, categoriesMigratedV4: true, categoriesMigratedV5: true });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  const store = new LocalLedgerStore(dbName);
+  await store.init();
+  assert(store.db.objectStoreNames.contains('groups'), 'v2 upgrade must create groups store');
+  assert(store.db.objectStoreNames.contains('group_entries'), 'v2 upgrade must create group_entries store');
+
+  const s0 = await store.getSnapshot();
+  assertEqual(s0.wallets.length, 1, 'v2 upgrade must preserve wallets');
+  assertEqual(s0.transactions.length, 1, 'v2 upgrade must preserve transactions');
+  assertEqual(s0.groups.length, 0);
+  const outboxBefore = await store.getAll('sync_outbox');
+
+  // Create group with 4 members
+  const grp = await store.createGroup({ name: 'Quỹ phòng trọ', defaultContribution: 500_000, memberNames: ['An', 'Bình', 'Cường', 'Dũng'] });
+  const [mAn, mBinh, mCuong, mDung] = grp.members;
+
+  // Batch & single contributions
+  const batch = await store.addGroupContributions(grp.id, [
+    { memberId: mAn.id, amount: 500_000, title: 'Đóng quỹ T12', occurredAt: '2026-12-01T10:00:00Z' },
+    { memberId: mBinh.id, amount: 500_000, title: 'Đóng quỹ T12', occurredAt: '2026-12-01T10:00:00Z' },
+  ]);
+  assertEqual(batch.length, 2);
+  assert(Boolean(batch[0].batchId) && batch[0].batchId === batch[1].batchId, 'Batch contributions must share batchId');
+
+  const single = await store.addGroupContributions(grp.id, [
+    { memberId: mDung.id, amount: 100_000, title: 'Đóng lẻ', occurredAt: '2026-12-02T10:00:00Z' },
+  ]);
+  await store.updateGroupContribution(single[0].id, { amount: 150_000, title: 'Đóng lẻ thêm' });
+
+  // Expense sum validation rejects mismatch
+  let threwMismatch = false;
+  try {
+    await store.addGroupExpense(grp.id, {
+      title: 'Invalid',
+      amount: 100_000,
+      splitMode: 'custom',
+      allocations: [{ memberId: mAn.id, amount: 60_000 }],
+    });
+  } catch {
+    threwMismatch = true;
+  }
+  assertEqual(threwMismatch, true, 'addGroupExpense must reject mismatched allocation sum');
+
+  // Valid expense & edit
+  const exp = await store.addGroupExpense(grp.id, {
+    title: 'Ăn sáng',
+    amount: 200_000,
+    splitMode: 'custom',
+    allocations: [
+      { memberId: mAn.id, amount: 80_000, personalNote: 'Phở' },
+      { memberId: mDung.id, amount: 120_000, personalNote: 'Bún' },
+    ],
+  });
+  await store.updateGroupExpense(exp.id, {
+    amount: 220_000,
+    allocations: [
+      { memberId: mAn.id, amount: 90_000, personalNote: 'Phở bò tái' },
+      { memberId: mDung.id, amount: 130_000, personalNote: 'Bún + trà' },
+    ],
+  });
+
+  // Update group: remove referenced member mDung (must archive!) and unreferenced mCuong (must delete!)
+  const updatedGrp = await store.updateGroup(grp.id, {
+    name: 'Quỹ trọ Q4',
+    members: [
+      { id: mAn.id, name: 'An Nguyễn' },
+      { id: mBinh.id, name: 'Bình' },
+    ],
+  });
+  assertEqual(updatedGrp.name, 'Quỹ trọ Q4');
+  assert(!updatedGrp.members.some((m) => m.id === mCuong.id), 'Unreferenced removed member should be deleted');
+  const archivedDung = updatedGrp.members.find((m) => m.id === mDung.id);
+  assert(Boolean(archivedDung && archivedDung.isArchived === true), 'Referenced removed member must be archived to preserve ledger');
+
+  // Personal ledger & sync_outbox MUST stay untouched
+  const s1 = await store.getSnapshot();
+  const cf = computeCashflowSummary(s1.transactions, '2026-12', s1.categories);
+  assertEqual(cf.expense, 80_000, 'Group entries must not affect personal cashflow reports');
+  assertEqual(cf.income, 0);
+  const outboxAfter = await store.getAll('sync_outbox');
+  assertEqual(outboxAfter.length, outboxBefore.length, 'Group writes must never enqueue to personal sync_outbox');
+
+  // Delete single entry recalculates cleanly
+  await store.deleteGroupEntry(batch[1].id);
+  const s2 = await store.getSnapshot();
+  const led2 = computeGroupLedger(s2.groups[0], s2.groupEntries);
+  assertEqual(led2.totalCollected, 650_000); // 500k An + 150k Dung
+  assertEqual(led2.totalSpent, 220_000);
+  assertEqual(led2.fundBalance, 430_000);
+
+  // clearHistory preserves groups & group_entries
+  await store.clearHistory({ resetBalances: true });
+  const s3 = await store.getSnapshot();
+  assertEqual(s3.transactions.length, 0);
+  assertEqual(s3.groups.length, 1, 'clearHistory must preserve groups');
+  assertEqual(s3.groupEntries.length, 3, 'clearHistory must preserve group_entries');
+
+  // Create & delete a second group
+  const grp2 = await store.createGroup({ name: 'Đi Đà Lạt', defaultContribution: 0, memberNames: ['X'] });
+  assertEqual((await store.getSnapshot()).groups.length, 2);
+  await store.deleteGroup(grp2.id);
+  assertEqual((await store.getSnapshot()).groups.length, 1);
+
+  // resetAllData clears groups & group_entries
+  await store.resetAllData();
+  const s4 = await store.getSnapshot();
+  assertEqual(s4.groups.length, 0, 'resetAllData must clear groups');
+  assertEqual(s4.groupEntries.length, 0, 'resetAllData must clear group_entries');
 
   store.db?.close();
   if (typeof indexedDB !== 'undefined' && indexedDB.deleteDatabase) {

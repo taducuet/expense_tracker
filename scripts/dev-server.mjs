@@ -8,7 +8,7 @@ const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 
-const SPA_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/settings']);
+const SPA_ROUTES = new Set(['/', '/review', '/analytics', '/wallets', '/budgets', '/groups', '/settings']);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

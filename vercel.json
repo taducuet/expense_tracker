@@ -9,6 +9,6 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/(review|analytics|wallets|budgets|settings)", "destination": "/" }
+    { "source": "/(review|analytics|wallets|budgets|groups|settings)", "destination": "/" }
   ]
 }
